@@ -20,21 +20,20 @@ type Db = ReturnType<Ctx["db"]>;
 // ------------------------------------------------------------ kata sandi
 
 async function hashPassword(plain: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`adakamar-v1:${plain}`),
-  );
-  const hex = [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  return `sha256:${hex}`;
+  // Argon2id via Bun: salt acak per kata sandi dan sengaja lambat, sehingga
+  // bocornya database tidak lagi membuat semua kata sandi mudah ditebak.
+  return Bun.password.hash(plain, { algorithm: "argon2id" });
 }
 
 async function passwordMatches(stored: string, given: string): Promise<boolean> {
-  if (stored.startsWith("sha256:")) {
-    return (await hashPassword(given)) === stored;
+  // Tidak ada lagi fallback plaintext: hash lama berformat SHA-256
+  // ("sha256:...") maupun plaintext tidak akan lolos verifikasi, jadi akun
+  // lama harus mengatur ulang kata sandinya.
+  try {
+    return await Bun.password.verify(given, stored);
+  } catch {
+    return false;
   }
-  return stored === given;
 }
 
 // ------------------------------------------------------------ sesi & peran
@@ -591,12 +590,6 @@ const authActions = {
       }
       if (user.status !== "aktif") {
         throw new Error("Akun ini sedang nonaktif. Hubungi admin adakamar.id.");
-      }
-      if (!user.passwordHash.startsWith("sha256:")) {
-        await db
-          .update(schema.users)
-          .set({ passwordHash: await hashPassword(args.password) })
-          .where(eq(schema.users.id, user.id));
       }
       const token = await createSession(db, user.id);
       const me = await toSessionUser(db, user);
@@ -5873,10 +5866,12 @@ const staffActions = {
   seedSampleBanners: defineAction({
     description:
       "Menanam 3 banner contoh di Beranda (promo kos, jual beli barang kos, jasa laundry & cleaning) agar carousel langsung terlihat bergerak. Idempoten: hanya berjalan sekali — ditandai di tabel settings — dan tidak menimpa banner yang sudah dibuat staf. Banner contoh adalah baris home_banners biasa sehingga bisa diubah/dihapus dari tab Banner Beranda di Panel Admin.",
-    request: z.object({}),
+    request: z.object({ sessionToken: tokenArg }),
     response: z.object({ seeded: z.number(), skipped: z.boolean() }),
-    async handler(ctx): Promise<{ seeded: number; skipped: boolean }> {
+    async handler(ctx, args): Promise<{ seeded: number; skipped: boolean }> {
       const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
       const marker = await db
         .select()
         .from(schema.settings)
@@ -5952,7 +5947,7 @@ const staffActions = {
   seedSampleListings: defineAction({
     description:
       "Menanam data contoh yang DIMINTA Danny agar tampilan listing bisa dilihat: 4 listing kos aktif (putra/putri/campur di Yogyakarta & Sleman) dan 6 barang kos aktif (kasur, lemari, meja belajar, kipas angin, rice cooker, kulkas mini), semuanya berlabel \"Contoh\" di judul dan dimiliki dua akun contoh berlabel jelas (Pemilik Contoh & Penjual Contoh). Idempoten dua lapis seperti seedSampleBanners: penanda di tabel settings membuat aksi hanya berjalan sekali, dan setiap akun/listing/barang juga dicek keberadaannya per baris sebelum ditambah. Baris yang ditanam adalah baris properties/items biasa berstatus aktif sehingga bisa diubah/dinonaktifkan/dihapus Danny dari Panel Admin seperti listing biasa. Foto tidak diunggah: kartu dan galeri menampilkan ilustrasi kamar bawaan aplikasi untuk listing tanpa foto. Tidak menyentuh data master wilayah, banner, atau akun yang sudah ada.",
-    request: z.object({}),
+    request: z.object({ sessionToken: tokenArg }),
     response: z.object({
       propertiesSeeded: z.number(),
       itemsSeeded: z.number(),
@@ -5960,12 +5955,15 @@ const staffActions = {
     }),
     async handler(
       ctx,
+      args,
     ): Promise<{
       propertiesSeeded: number;
       itemsSeeded: number;
       skipped: boolean;
     }> {
       const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
       const marker = await db
         .select()
         .from(schema.settings)
@@ -6294,7 +6292,7 @@ const staffActions = {
   seedFirstLaunchCities: defineAction({
     description:
       "Menanam data master kota pertama (keputusan PRD No. 1, opsi A): Kota Yogyakarta dengan 14 kecamatan dan Kabupaten Sleman dengan 4 kecamatan, plus kata kunci tempat \"UGM\" yang dipetakan ke Sleman (kampus UGM di Depok, Sleman). Idempoten dua lapis: penanda di tabel settings membuat aksi hanya berjalan sekali, dan setiap kota/kecamatan/kata kunci juga dicek keberadaannya per baris sebelum ditambah sehingga tidak pernah menduplikasi. Tidak mengubah data lain dan tidak menanam listing/barang/pesanan contoh apa pun.",
-    request: z.object({}),
+    request: z.object({ sessionToken: tokenArg }),
     response: z.object({
       citiesAdded: z.number(),
       districtsAdded: z.number(),
@@ -6303,6 +6301,7 @@ const staffActions = {
     }),
     async handler(
       ctx,
+      args,
     ): Promise<{
       citiesAdded: number;
       districtsAdded: number;
@@ -6310,6 +6309,8 @@ const staffActions = {
       skipped: boolean;
     }> {
       const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
       const marker = await db
         .select()
         .from(schema.settings)
@@ -6416,7 +6417,7 @@ const staffActions = {
   seedAllIndonesiaRegions: defineAction({
     description:
       "Menanam SEMUA kabupaten/kota dan kecamatan di Indonesia ke data master wilayah: 514 kabupaten/kota (98 kota + 416 kabupaten) dan 7.215 kecamatan dalam 34 provinsi, dari dataset terbuka edwardsamuel/Wilayah-Administratif-Indonesia (data Kemendagri). Idempoten: penanda di tabel settings membuat aksi hanya berjalan sekali, dan pencocokan per baris memakai kode Kemendagri (kota/kecamatan yang kodenya sudah ada dilewati; dua kota lama Yogyakarta 3471 dan Sleman 3404 dikenali dari kodenya, tidak diduplikasi, dan hanya kecamatan mereka yang belum ada yang ditambahkan). Nama tampil kota baru memakai awalan \"Kota \" / \"Kab. \" agar 26 nama yang dobel antara kota dan kabupaten tidak bentrok. Tidak mengubah data lain dan tidak menanam data contoh apa pun.",
-    request: z.object({}),
+    request: z.object({ sessionToken: tokenArg }),
     response: z.object({
       citiesAdded: z.number(),
       districtsAdded: z.number(),
@@ -6426,6 +6427,7 @@ const staffActions = {
     }),
     async handler(
       ctx,
+      args,
     ): Promise<{
       citiesAdded: number;
       districtsAdded: number;
@@ -6434,6 +6436,8 @@ const staffActions = {
       skipped: boolean;
     }> {
       const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
       const marker = await db
         .select()
         .from(schema.settings)
@@ -6537,7 +6541,7 @@ const staffActions = {
   verifyIndonesiaRegions: defineAction({
     description:
       "Verifikasi baca-saja data master wilayah setelah seed Indonesia: total kota, total kecamatan, jumlah nama kota yang dobel, dan rincian dua kota lama (Yogyakarta dan Sleman) beserta jumlah kecamatannya. Tidak mengubah data apa pun.",
-    request: z.object({}),
+    request: z.object({ sessionToken: tokenArg }),
     response: z.object({
       totalCities: z.number(),
       totalDistricts: z.number(),
@@ -6547,6 +6551,7 @@ const staffActions = {
     }),
     async handler(
       ctx,
+      args,
     ): Promise<{
       totalCities: number;
       totalDistricts: number;
@@ -6555,6 +6560,8 @@ const staffActions = {
       slemanDistricts: number;
     }> {
       const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
       const cityRows = await db.select().from(schema.cities);
       const districtRows = await db.select().from(schema.districts);
       const nameCounts = new Map<string, number>();

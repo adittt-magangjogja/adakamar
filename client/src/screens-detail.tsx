@@ -26,7 +26,7 @@ Stars,
 inputCls,
 labelCls,
 } from "./ui";
-import ilustrasiKamar from "./assets/ilustrasi-kamar.webp";
+import ilustrasiKamar from "./assets/ilustrasi-kamar.svg";
 import { OsmMap } from "./osm-map";
 
 const FIELDS = actionFields<typeof Actions>();
