@@ -1,0 +1,109 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f2f6fb;
+  --surface: #ffffff;
+  --surface-2: #e8eff9;
+  --text: #0a2540;
+  --dim: #5b6b82;
+  --border: #d9e4f2;
+  --accent: #0b5ed7;
+  --accent-ink: #ffffff;
+  --accent-2: #ff7a1a;
+  --wa: #22c064;
+  --danger: #d92d20;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a1626;
+    --surface: #12233c;
+    --surface-2: #1a3050;
+    --text: #eef4fc;
+    --dim: #9db1c9;
+    --border: #24405f;
+    --accent: #4d94ff;
+    --accent-ink: #081426;
+    --accent-2: #ff8c3b;
+    --wa: #2bd472;
+    --danger: #ff6b5e;
+  }
+}
+
+body {
+  font-family: var(--font-sans);
+}
+
+/* Baris chip yang bisa digeser horizontal tanpa bilah geser terlihat. */
+.scrollbar-none {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* Peta OpenStreetMap (Leaflet): penanda titik lokasi digambar dengan CSS
+   (divIcon), dan kontainer peta dibuat stacking context sendiri supaya
+   panel Leaflet tidak menutupi header/nav aplikasi. */
+.leaflet-container {
+  z-index: 0;
+  font-family: var(--font-sans);
+}
+.osm-pin-wrap {
+  background: transparent;
+  border: none;
+}
+.osm-pin {
+  display: block;
+  width: 26px;
+  height: 26px;
+  margin: 0 auto;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  background: #ff7a1a;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(10, 37, 64, 0.4);
+  position: relative;
+}
+.osm-pin::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: #ffffff;
+}
