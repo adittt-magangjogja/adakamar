@@ -3,10 +3,11 @@
 // Haversine yang dihitung di server.
 
 import {
-integer,
-real,
-sqliteTable,
-text,
+  integer,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 const ts = (name: string) =>
@@ -39,21 +40,30 @@ export const userProfiles = sqliteTable("user_profiles", {
   shopName: text("shop_name").notNull().default(""),
 });
 
-export const userRoles = sqliteTable("user_roles", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  userId: integer("user_id")
-    .notNull()
-    .references(() => users.id),
-  role: text("role", {
-    enum: [
-      "member",
-      "pemilik",
-      "penjual",
-      "admin",
-      "superadmin",
-    ],
-  }).notNull(),
-});
+export const userRoles = sqliteTable(
+  "user_roles",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    role: text("role", {
+      enum: [
+        "member",
+        "pemilik",
+        "penjual",
+        "admin",
+        "superadmin",
+      ],
+    }).notNull(),
+  },
+  (t) => [
+    // Satu peran hanya boleh ada satu kali per pengguna: tanpa ini, dua
+    // panggilan setupSuperadmin/addRole yang bersamaan bisa menyimpan
+    // peran ganda (balapan cek-lalu-tulis).
+    uniqueIndex("user_roles_user_id_role_unique").on(t.userId, t.role),
+  ],
+);
 
 // Tingkat pemilik (PRD Bab 4.1): biasa = gratis kelola sendiri,
 // pro = bagi hasil dikelola tim platform (admin).
@@ -69,7 +79,22 @@ export const sessions = sqliteTable("sessions", {
   userId: integer("user_id")
     .notNull()
     .references(() => users.id),
+  // Sesi kedaluwarsa 30 hari setelah dibuat (diisi createSession).
+  // NULL = sesi lama sebelum migrasi 0013, diperlakukan sebagai masih
+  // berlaku agar pengguna yang sedang masuk tidak langsung terlempar.
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
   createdAt: ts("created_at"),
+});
+
+// Percobaan autentikasi/upload untuk pembatasan laju (rate limit):
+// satu baris per kunci (mis. "login:email@x.com" atau "upload:12"),
+// dihitung di dalam satu jendela waktu; jendela yang kedaluwarsa
+// direset pada percobaan berikutnya.
+export const authAttempts = sqliteTable("auth_attempts", {
+  key: text("key").primaryKey(),
+  attempts: integer("attempts").notNull().default(0),
+  windowStart: integer("window_start", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: ts("updated_at"),
 });
 
 // ---------------------------------------------------------------- data master

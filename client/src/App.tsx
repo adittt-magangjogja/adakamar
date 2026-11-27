@@ -89,6 +89,13 @@ export function App() {
   const boot = useQuery({
     queryKey: ["bootstrap", token],
     queryFn: () => api.bootstrap({ sessionToken: token ?? undefined }),
+    // Data wilayah (514 kota + 7.215 kecamatan) ikut di bootstrap: tanpa
+    // staleTime, React Query me-refetch tiap mount/fokus dan mengunduh
+    // ulang seluruh data master. Cache 10 menit sudah cukup — data master
+    // jarang berubah dan invalidasi eksplisit tetap jalan lewat
+    // ctx.invalidateQueries() di server setelah perubahan admin.
+    staleTime: 10 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
   });
 
   // Sesi kedaluwarsa/dihapus di server: bootstrap mengembalikan me=null
