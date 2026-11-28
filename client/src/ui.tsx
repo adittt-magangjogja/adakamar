@@ -10,7 +10,7 @@ useApp,
 type ItemCard,
 type PropertyCard,
 } from "./lib";
-import ilustrasiKamar from "./assets/ilustrasi-kamar.webp";
+import ilustrasiKamar from "./assets/ilustrasi-kamar.svg";
 
 const FIELDS = actionFields<typeof Actions>();
 
