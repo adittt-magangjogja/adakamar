@@ -11,3 +11,5 @@ saveTextLockfile = true
 [install.cache]
 dir = ".bun-cache"
 disable = false
+[serve.static]
+plugins = ["bun-plugin-tailwind"]

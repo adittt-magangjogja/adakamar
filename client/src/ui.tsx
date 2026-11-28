@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { fileToBase64 } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import {

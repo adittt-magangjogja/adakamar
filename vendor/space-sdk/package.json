@@ -1,0 +1,12 @@
+{
+  "name": "@hatch/space-sdk",
+  "version": "0.0.0-lokal",
+  "private": true,
+  "type": "module",
+  "description": "Pengganti SDK Hatch untuk menjalankan adakamar di laptop (bukan SDK asli).",
+  "exports": {
+    ".": "./server.ts",
+    "./client": "./client.ts",
+    "./fields": "./fields.ts"
+  }
+}

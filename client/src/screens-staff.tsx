@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, useEffect, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 Bar,
@@ -9,7 +9,7 @@ Tooltip,
 XAxis,
 YAxis,
 } from "recharts";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { PROPERTY_TYPE_LABEL, STATUS_LABEL, rp, tanggal, tanggalWaktu, useApp } from "./lib";
@@ -27,132 +27,18 @@ labelCls,
 
 const FIELDS = actionFields<typeof Actions>();
 
-// ------------------------------------------------------------ Admin
+// ------------------------------------------------------------ Shared Staff Components & Types
 
-type AdminTab = "statistik" | "moderasi" | "laporan" | "verifikasi" | "jasa" | "banner" | "master" | "voucher" | "pengguna";
-
-export function AdminScreen({ initialTab }: { initialTab?: AdminTab }) {
-  const { token, me } = useApp();
-  const [tab, setTab] = useState<AdminTab>(initialTab ?? "statistik");
-  const overview = useQuery({
-    queryKey: ["staff-overview", token],
-    queryFn: () => api.staffOverview({ sessionToken: token! }),
-    enabled: token != null,
-  });
-  if (!token || !me) {
-    return (
-      <div className="px-4 py-8">
-        <EmptyState title="Masuk dulu" body="Panel admin tersedia untuk staf yang masuk." />
-      </div>
-    );
-  }
-  const o = overview.data;
-  const tabs = [
-    { k: "statistik" as const, l: "Statistik Kos" },
-    { k: "moderasi" as const, l: `Moderasi${o ? ` (${o.pendingProperties + o.pendingItems})` : ""}` },
-    { k: "laporan" as const, l: `Laporan${o ? ` (${o.newReports})` : ""}` },
-    { k: "verifikasi" as const, l: `Verifikasi${o ? ` (${o.pendingVerifications})` : ""}` },
-    { k: "jasa" as const, l: "Kelola Jasa" },
-    { k: "banner" as const, l: "Banner Beranda" },
-    { k: "master" as const, l: "Data master" },
-    { k: "voucher" as const, l: "Voucher" },
-    { k: "pengguna" as const, l: "Pengguna" },
-  ];
-  return (
-    <div className="px-4 pb-6 pt-4">
-      <h1 className="text-xl font-extrabold text-[var(--text)]">Panel Admin</h1>
-      {o && (
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          {[
-            { v: o.users, l: "Pengguna" },
-            { v: o.propertiesActive, l: "Kos aktif" },
-            { v: o.roomsAvailable, l: "Kamar tersedia" },
-            { v: o.itemsActive, l: "Barang aktif" },
-            { v: o.providers, l: "Layanan jasa" },
-            { v: o.pendingPayments, l: "Bayar menunggu" },
-          ].map((s) => (
-            <div key={s.l} className="rounded-2xl bg-[var(--surface)] p-3 text-center ring-1 ring-[var(--border)]">
-              <p className="text-lg font-extrabold text-[var(--accent)]">{s.v}</p>
-              <p className="text-[11px] font-bold text-[var(--dim)]">{s.l}</p>
-            </div>
-          ))}
-        </div>
-      )}
-      {o && (
-        <section aria-label="Info antrean staf" className="mt-2 rounded-2xl bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]">
-          <p className="text-sm font-extrabold text-[var(--text)]">Antrean yang menunggu staf</p>
-          <ul className="mt-2 space-y-2">
-            <li className="flex items-center justify-between gap-2">
-              <p className="text-sm text-[var(--text)]">
-                <span className="text-base font-extrabold text-[var(--accent)]">{o.pendingVerifications}</span>{" "}
-                orang menunggu verifikasi identitas
-              </p>
-              <button
-                type="button"
-                onClick={() => setTab("verifikasi")}
-                className="min-h-9 shrink-0 rounded-lg bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-ink)]"
-              >
-                Buka antrean verifikasi
-              </button>
-            </li>
-            <li className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-              <p className="text-sm text-[var(--text)]">
-                <span className="text-base font-extrabold text-[var(--accent)]">{o.pendingProperties + o.pendingItems}</span>{" "}
-                listing menunggu moderasi
-              </p>
-              <button
-                type="button"
-                onClick={() => setTab("moderasi")}
-                className="min-h-9 shrink-0 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]"
-              >
-                Buka moderasi
-              </button>
-            </li>
-            <li className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-              <p className="text-sm text-[var(--text)]">
-                <span className="text-base font-extrabold text-[var(--accent)]">{o.newReports}</span>{" "}
-                laporan pengguna baru
-              </p>
-              <button
-                type="button"
-                onClick={() => setTab("laporan")}
-                className="min-h-9 shrink-0 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]"
-              >
-                Buka laporan
-              </button>
-            </li>
-          </ul>
-        </section>
-      )}
-      <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Bagian panel admin">
-        {tabs.map((t) => (
-          <button
-            key={t.k}
-            role="tab"
-            aria-selected={tab === t.k}
-            type="button"
-            onClick={() => setTab(t.k)}
-            className={`min-h-10 rounded-full px-4 text-sm font-bold ${tab === t.k ? "bg-[#0b5ed7] text-white" : "bg-[var(--surface)] text-[var(--text)] ring-1 ring-[var(--border)]"}`}
-          >
-            {t.l}
-          </button>
-        ))}
-      </div>
-      <div className="mt-4">
-        {tab === "statistik" && <KosStatsTab />}
-        {tab === "moderasi" && <ModerationTab />}
-        {tab === "laporan" && <ReportsTab />}
-        {tab === "verifikasi" && <VerificationsTab />}
-        {tab === "jasa" && <JasaTab />}
-        {tab === "banner" && <BannersTab />}
-        {tab === "master" && <MasterDataTab />}
-        {tab === "voucher" && <CouponsTab />}
-        {tab === "pengguna" && <UsersTab />}
-      </div>
-      <AnnouncementForm />
-    </div>
-  );
-}
+export type StaffTabKey =
+  | "statistik"
+  | "moderasi"
+  | "verifikasi"
+  | "jasa"
+  | "konten"
+  | "pengguna"
+  | "keuangan"
+  | "staf"
+  | "pengaturan";
 
 function StatCard({ value, label, accent }: { value: string; label: string; accent?: boolean }) {
   return (
@@ -518,6 +404,68 @@ function ReportsTab() {
   );
 }
 
+function ModerationReportsTab({
+  activeSubTab = "listing",
+  onSubTabChange,
+  pendingListingsCount,
+  pendingReportsCount,
+}: {
+  activeSubTab?: "listing" | "laporan";
+  onSubTabChange?: (sub: "listing" | "laporan") => void;
+  pendingListingsCount?: number;
+  pendingReportsCount?: number;
+}) {
+  const [subTab, setSubTab] = useState<"listing" | "laporan">(activeSubTab);
+
+  useEffect(() => {
+    setSubTab(activeSubTab);
+  }, [activeSubTab]);
+
+  const handleSelect = (next: "listing" | "laporan") => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-2" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === "listing"}
+          onClick={() => handleSelect("listing")}
+          className={`min-h-9 rounded-xl px-4 text-xs font-bold transition-colors ${
+            subTab === "listing"
+              ? "bg-[#0b5ed7] text-white"
+              : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+          }`}
+        >
+          Moderasi Listing (Kos &amp; Barang)
+          {pendingListingsCount != null && pendingListingsCount > 0 ? ` (${pendingListingsCount})` : ""}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === "laporan"}
+          onClick={() => handleSelect("laporan")}
+          className={`min-h-9 rounded-xl px-4 text-xs font-bold transition-colors ${
+            subTab === "laporan"
+              ? "bg-[#0b5ed7] text-white"
+              : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+          }`}
+        >
+          Laporan Pengaduan
+          {pendingReportsCount != null && pendingReportsCount > 0 ? ` (${pendingReportsCount})` : ""}
+        </button>
+      </div>
+      <div>
+        {subTab === "listing" && <ModerationTab />}
+        {subTab === "laporan" && <ReportsTab />}
+      </div>
+    </div>
+  );
+}
+
 function VerificationsTab() {
   const { token } = useApp();
   const queryClient = useQueryClient();
@@ -581,9 +529,235 @@ function VerificationsTab() {
   );
 }
 
+function ProviderInlineForm({
+  provider,
+  onClose,
+}: {
+  provider?: {
+    id: number;
+    name: string;
+    kind: "laundry" | "cleaning";
+    description: string;
+    cityId: number | null;
+    districtId: number | null;
+    serviceArea: string;
+    hours: string;
+    whatsapp: string;
+    photoKeys: string[];
+    photoUrls: (string | null)[];
+  } | null;
+  onClose: () => void;
+}) {
+  const { token, boot } = useApp();
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(provider?.name ?? "");
+  const [kind, setKind] = useState<"laundry" | "cleaning">(provider?.kind ?? "laundry");
+  const [description, setDescription] = useState(provider?.description ?? "");
+  const [cityId, setCityId] = useState(provider?.cityId != null ? String(provider.cityId) : "");
+  const [districtId, setDistrictId] = useState(provider?.districtId != null ? String(provider.districtId) : "");
+  const [serviceArea, setServiceArea] = useState(provider?.serviceArea ?? "");
+  const [hours, setHours] = useState(provider?.hours ?? "");
+  const [whatsapp, setWhatsapp] = useState(provider?.whatsapp ?? "");
+  const [photoKeys, setPhotoKeys] = useState<string[]>(provider?.photoKeys ?? []);
+  const [photoUrls, setPhotoUrls] = useState<(string | null)[]>(provider?.photoUrls ?? []);
+  const [error, setError] = useState<string | null>(null);
+
+  const districts = boot?.cities.find((c) => c.id === Number(cityId))?.districts ?? [];
+
+  const mut = useMutation({
+    mutationFn: async () =>
+      await api.saveProvider({
+        sessionToken: token!,
+        providerId: provider?.id,
+        provider: {
+          name: name.trim(),
+          kind,
+          description,
+          cityId: cityId ? Number(cityId) : null,
+          districtId: districtId ? Number(districtId) : null,
+          serviceArea,
+          hours,
+          whatsapp,
+          photoKeys,
+        },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin-service-panel"] });
+      void queryClient.invalidateQueries({ queryKey: ["staff-overview"] });
+      onClose();
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Gagal menyimpan profil jasa."),
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (name.trim().length < 3) {
+      setError("Nama layanan minimal 3 karakter.");
+      return;
+    }
+    mut.mutate();
+  }
+
+  return (
+    <form onSubmit={submit} className="mb-6 space-y-4 rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]">
+      <div className="flex items-center justify-between">
+        <SectionTitle>{provider ? "Ubah profil jasa platform" : "Buat profil jasa baru"}</SectionTitle>
+        <button
+          type="button"
+          onClick={onClose}
+          className="text-xs font-bold text-[var(--dim)] hover:text-[var(--text)]"
+        >
+          Batal
+        </button>
+      </div>
+      <div>
+        <label htmlFor="pv-name" className={labelCls}>Nama layanan</label>
+        <input
+          id="pv-name"
+          {...FIELDS.saveProvider.provider.name}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="cth. Laundry adakamar Depok"
+          className={inputCls}
+        />
+      </div>
+      <div>
+        <span className={labelCls}>Jenis jasa</span>
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              { k: "laundry" as const, l: "Laundry" },
+              { k: "cleaning" as const, l: "Cleaning Service" },
+            ] as const
+          ).map((o) => (
+            <button
+              key={o.k}
+              type="button"
+              aria-pressed={kind === o.k}
+              onClick={() => setKind(o.k)}
+              className={`min-h-11 rounded-xl text-sm font-bold ${
+                kind === o.k
+                  ? "bg-[#0b5ed7] text-white"
+                  : "bg-[var(--surface-2)] text-[var(--text)]"
+              }`}
+            >
+              {o.l}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <label htmlFor="pv-desc" className={labelCls}>Deskripsi layanan</label>
+        <textarea
+          id="pv-desc"
+          {...FIELDS.saveProvider.provider.description}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          rows={3}
+          className={inputCls}
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label htmlFor="pv-city" className={labelCls}>Kota</label>
+          <select
+            id="pv-city"
+            value={cityId}
+            onChange={(e) => {
+              setCityId(e.target.value);
+              setDistrictId("");
+            }}
+            className={inputCls}
+          >
+            <option value="">Pilih kota</option>
+            {boot?.cities.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="pv-district" className={labelCls}>Kecamatan</label>
+          <select
+            id="pv-district"
+            value={districtId}
+            onChange={(e) => setDistrictId(e.target.value)}
+            className={inputCls}
+          >
+            <option value="">Pilih kecamatan</option>
+            {districts.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <div>
+        <label htmlFor="pv-area" className={labelCls}>Wilayah jangkauan</label>
+        <input
+          id="pv-area"
+          {...FIELDS.saveProvider.provider.serviceArea}
+          value={serviceArea}
+          onChange={(e) => setServiceArea(e.target.value)}
+          placeholder="cth. Depok, Mlati, dan sekitar kampus"
+          className={inputCls}
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label htmlFor="pv-hours" className={labelCls}>Jam operasional</label>
+          <input
+            id="pv-hours"
+            {...FIELDS.saveProvider.provider.hours}
+            value={hours}
+            onChange={(e) => setHours(e.target.value)}
+            placeholder="cth. 07.00–21.00 setiap hari"
+            className={inputCls}
+          />
+        </div>
+        <div>
+          <label htmlFor="pv-wa" className={labelCls}>Nomor WhatsApp</label>
+          <input
+            id="pv-wa"
+            {...FIELDS.saveProvider.provider.whatsapp}
+            value={whatsapp}
+            onChange={(e) => setWhatsapp(e.target.value)}
+            inputMode="tel"
+            placeholder="08xxxxxxxxxx"
+            className={inputCls}
+          />
+        </div>
+      </div>
+      <PhotoUploader
+        label="Foto hasil kerja / profil layanan"
+        max={10}
+        keys={photoKeys}
+        urls={photoUrls}
+        onChange={(k, u) => {
+          setPhotoKeys(k);
+          setPhotoUrls(u);
+        }}
+      />
+      <FieldError msg={error} />
+      <div className="flex gap-2">
+        <PrimaryButton type="submit" disabled={mut.isPending}>
+          {mut.isPending ? "Menyimpan…" : provider ? "Simpan Perubahan" : "Simpan Profil Jasa"}
+        </PrimaryButton>
+        <GhostButton onClick={onClose}>
+          Batal
+        </GhostButton>
+      </div>
+    </form>
+  );
+}
+
 function JasaTab() {
   const { token, go } = useApp();
   const queryClient = useQueryClient();
+  const [providerForm, setProviderForm] = useState<{ mode: "create" } | { mode: "edit"; provider: any } | null>(null);
   const panel = useQuery({
     queryKey: ["admin-service-panel", token],
     queryFn: () => api.adminServicePanel({ sessionToken: token! }),
@@ -620,9 +794,18 @@ function JasaTab() {
           {pendingOrders > 0 ? ` Ada ${pendingOrders} pesanan menunggu konfirmasi.` : ""}
         </p>
         <div className="mt-3">
-          <PrimaryButton onClick={() => go({ name: "postProvider" })}>+ Buat profil jasa baru</PrimaryButton>
+          {providerForm == null && (
+            <PrimaryButton onClick={() => setProviderForm({ mode: "create" })}>+ Buat profil jasa baru</PrimaryButton>
+          )}
         </div>
       </section>
+
+      {providerForm && (
+        <ProviderInlineForm
+          provider={providerForm.mode === "edit" ? providerForm.provider : null}
+          onClose={() => setProviderForm(null)}
+        />
+      )}
 
       <section>
         <SectionTitle>Profil jasa platform</SectionTitle>
@@ -652,7 +835,11 @@ function JasaTab() {
                 <button type="button" onClick={() => go({ name: "provider", id: pv.id })} className="min-h-9 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]">
                   Lihat publik
                 </button>
-                <button type="button" onClick={() => go({ name: "postProvider", editId: pv.id })} className="min-h-9 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]">
+                <button
+                  type="button"
+                  onClick={() => setProviderForm({ mode: "edit", provider: pv })}
+                  className="min-h-9 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]"
+                >
                   Ubah profil
                 </button>
                 <button
@@ -1909,6 +2096,63 @@ function AnnouncementForm() {
   );
 }
 
+type ContentSubTab = "master" | "banner" | "voucher" | "pengumuman";
+
+function ContentMasterTab({
+  activeSubTab = "master",
+  onSubTabChange,
+}: {
+  activeSubTab?: ContentSubTab;
+  onSubTabChange?: (sub: ContentSubTab) => void;
+}) {
+  const [subTab, setSubTab] = useState<ContentSubTab>(activeSubTab);
+
+  useEffect(() => {
+    setSubTab(activeSubTab);
+  }, [activeSubTab]);
+
+  const handleSelect = (next: ContentSubTab) => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
+
+  const subTabs: { k: ContentSubTab; l: string }[] = [
+    { k: "master", l: "Data Master (Wilayah & Kategori)" },
+    { k: "banner", l: "Banner Beranda" },
+    { k: "voucher", l: "Voucher Promo" },
+    { k: "pengumuman", l: "Pengumuman Platform" },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2 border-b border-[var(--border)] pb-2" role="tablist">
+        {subTabs.map((st) => (
+          <button
+            key={st.k}
+            type="button"
+            role="tab"
+            aria-selected={subTab === st.k}
+            onClick={() => handleSelect(st.k)}
+            className={`min-h-9 rounded-xl px-4 text-xs font-bold transition-colors ${
+              subTab === st.k
+                ? "bg-[#0b5ed7] text-white"
+                : "bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
+            }`}
+          >
+            {st.l}
+          </button>
+        ))}
+      </div>
+      <div>
+        {subTab === "master" && <MasterDataTab />}
+        {subTab === "banner" && <BannersTab />}
+        {subTab === "voucher" && <CouponsTab />}
+        {subTab === "pengumuman" && <AnnouncementForm />}
+      </div>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------ Keuangan (bagian Panel Superadmin)
 
 function KeuanganSection() {
@@ -2142,218 +2386,6 @@ const SETTING_LABELS: Record<string, string> = {
   maks_foto_barang: "Maks. foto per barang",
 };
 
-export function SuperScreen() {
-  const { token, me, boot, go } = useApp();
-  const queryClient = useQueryClient();
-  const overview = useQuery({
-    queryKey: ["staff-overview", token],
-    queryFn: () => api.staffOverview({ sessionToken: token! }),
-    enabled: token != null,
-  });
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
-  const settingsMut = useMutation({
-    mutationFn: async () => {
-      const nums: Record<string, number> = {};
-      for (const [k, v] of Object.entries(values)) {
-        if (v !== "") nums[k] = Number(v);
-      }
-      return await api.updateSettings({ sessionToken: token!, values: nums });
-    },
-    onSuccess: () => {
-      setSettingsMsg("Pengaturan tersimpan.");
-      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
-    },
-    onError: (e) => setSettingsMsg(e instanceof Error ? e.message : "Gagal menyimpan."),
-  });
-
-  const [staff, setStaff] = useState({ name: "", email: "", phone: "", password: "", role: "admin" });
-  const [staffMsg, setStaffMsg] = useState<string | null>(null);
-  const staffMut = useMutation({
-    mutationFn: async () =>
-      await api.createStaffAccount({
-        sessionToken: token!,
-        name: staff.name.trim(),
-        email: staff.email.trim(),
-        phone: staff.phone,
-        password: staff.password,
-        roles: [staff.role as "admin" | "pemilik" | "penjual" | "member" | "superadmin"],
-        ownerTier: staff.role === "pemilik" ? "biasa" : undefined,
-      }),
-    onSuccess: () => {
-      setStaffMsg("Akun berhasil dibuat.");
-      setStaff({ name: "", email: "", phone: "", password: "", role: "admin" });
-      void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
-    },
-    onError: (e) => setStaffMsg(e instanceof Error ? e.message : "Gagal membuat akun."),
-  });
-
-  const logs = useQuery({
-    queryKey: ["audit-logs", token],
-    queryFn: () => api.listAuditLogs({ sessionToken: token!, limit: 100 }),
-    enabled: token != null,
-  });
-
-  if (!token || !me) {
-    return (
-      <div className="px-4 py-8">
-        <EmptyState title="Masuk dulu" body="Panel superadmin tersedia setelah masuk." />
-      </div>
-    );
-  }
-  const settings = boot?.settings ?? {};
-  const so = overview.data;
-  return (
-    <div className="px-4 pb-6 pt-4">
-      <h1 className="text-xl font-extrabold text-[var(--text)]">Panel Superadmin</h1>
-
-      {so && (
-        <section aria-label="Info antrean staf" className="mt-3 rounded-2xl bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]">
-          <p className="text-sm font-extrabold text-[var(--text)]">Antrean yang menunggu staf</p>
-          <ul className="mt-2 space-y-2">
-            <li className="flex items-center justify-between gap-2">
-              <p className="text-sm text-[var(--text)]">
-                <span className="text-base font-extrabold text-[var(--accent)]">{so.pendingVerifications}</span>{" "}
-                orang menunggu verifikasi identitas
-              </p>
-              <button
-                type="button"
-                onClick={() => go({ name: "admin", tab: "verifikasi" })}
-                className="min-h-9 shrink-0 rounded-lg bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-ink)]"
-              >
-                Buka antrean verifikasi
-              </button>
-            </li>
-            <li className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-              <p className="text-sm text-[var(--text)]">
-                <span className="text-base font-extrabold text-[var(--accent)]">{so.pendingPayments}</span>{" "}
-                pembayaran menunggu verifikasi
-              </p>
-              <span className="shrink-0 text-xs font-bold text-[var(--dim)]">Ada di bagian Keuangan di bawah</span>
-            </li>
-            <li className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-              <p className="text-sm text-[var(--text)]">
-                <span className="text-base font-extrabold text-[var(--accent)]">{so.pendingProperties + so.pendingItems}</span>{" "}
-                listing menunggu moderasi · <span className="font-extrabold text-[var(--accent)]">{so.newReports}</span> laporan baru
-              </p>
-              <button
-                type="button"
-                onClick={() => go({ name: "admin", tab: "moderasi" })}
-                className="min-h-9 shrink-0 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]"
-              >
-                Buka Panel Admin
-              </button>
-            </li>
-          </ul>
-        </section>
-      )}
-
-      <KeuanganSection />
-
-      <form
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-          setSettingsMsg(null);
-          settingsMut.mutate();
-        }}
-        className="mt-4 space-y-3 rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]"
-      >
-        <SectionTitle>Pengaturan sistem & harga</SectionTitle>
-        <p className="-mt-2 text-xs text-[var(--dim)]">
-          Semua harga dan persentase di sini adalah nilai yang berlaku saat ini dan bisa diubah kapan saja.
-          Angka awal mengikuti usulan PRD Bab 9 (belum keputusan final).
-        </p>
-        {Object.entries(SETTING_LABELS).map(([key, label]) => (
-          <div key={key}>
-            <label htmlFor={`set-${key}`} className={labelCls}>{label}</label>
-            <input
-              id={`set-${key}`}
-              {...FIELDS.updateSettings.values}
-              inputMode="numeric"
-              value={values[key] ?? String(settings[key] ?? 0)}
-              onChange={(e) => setValues({ ...values, [key]: e.target.value })}
-              className={inputCls}
-            />
-          </div>
-        ))}
-        {settingsMsg && <p className="text-xs font-bold text-[var(--dim)]">{settingsMsg}</p>}
-        <PrimaryButton type="submit" disabled={settingsMut.isPending}>Simpan pengaturan</PrimaryButton>
-      </form>
-
-      <form
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-          setStaffMsg(null);
-          if (staff.name.trim().length < 2) {
-            setStaffMsg("Isi nama akun.");
-            return;
-          }
-          if (staff.password.length < 8) {
-            setStaffMsg("Kata sandi awal minimal 8 karakter.");
-            return;
-          }
-          staffMut.mutate();
-        }}
-        className="mt-6 space-y-3 rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]"
-      >
-        <SectionTitle>Buat akun (termasuk staf)</SectionTitle>
-        <p className="-mt-2 text-xs text-[var(--dim)]">
-          Peran Admin dan Superadmin hanya dibuat dari sini — tidak ada pendaftaran mandiri untuk staf.
-          Sampaikan kata sandi awal ke pemilik akun lewat jalur aman Anda sendiri.
-        </p>
-        <div>
-          <label htmlFor="staff-name" className={labelCls}>Nama</label>
-          <input id="staff-name" {...FIELDS.createStaffAccount.name} value={staff.name} onChange={(e) => setStaff({ ...staff, name: e.target.value })} className={inputCls} />
-        </div>
-        <div>
-          <label htmlFor="staff-email" className={labelCls}>Email</label>
-          <input id="staff-email" {...FIELDS.createStaffAccount.email} value={staff.email} onChange={(e) => setStaff({ ...staff, email: e.target.value })} className={inputCls} />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="staff-phone" className={labelCls}>Nomor HP</label>
-            <input id="staff-phone" {...FIELDS.createStaffAccount.phone} value={staff.phone} onChange={(e) => setStaff({ ...staff, phone: e.target.value })} className={inputCls} inputMode="tel" />
-          </div>
-          <div>
-            <label htmlFor="staff-role" className={labelCls}>Peran utama</label>
-            <select id="staff-role" value={staff.role} onChange={(e) => setStaff({ ...staff, role: e.target.value })} className={inputCls}>
-              <option value="admin">Admin</option>
-              <option value="superadmin">Superadmin</option>
-              <option value="pemilik">Pemilik kos</option>
-              <option value="penjual">Penjual</option>
-              <option value="member">Member</option>
-            </select>
-          </div>
-        </div>
-        <div>
-          <label htmlFor="staff-password" className={labelCls}>Kata sandi awal</label>
-          <input id="staff-password" {...FIELDS.createStaffAccount.password} value={staff.password} onChange={(e) => setStaff({ ...staff, password: e.target.value })} className={inputCls} autoComplete="new-password" />
-        </div>
-        {staffMsg && <p className="text-xs font-bold text-[var(--dim)]">{staffMsg}</p>}
-        <PrimaryButton type="submit" disabled={staffMut.isPending}>Buat akun</PrimaryButton>
-      </form>
-
-      <RoleEditor />
-
-      <section className="mt-6">
-        <SectionTitle>Audit log</SectionTitle>
-        {logs.data && logs.data.logs.length === 0 && <p className="text-sm text-[var(--dim)]">Belum ada aktivitas staf tercatat.</p>}
-        <ul className="divide-y divide-[var(--border)] rounded-2xl bg-[var(--surface)] ring-1 ring-[var(--border)]">
-          {logs.data?.logs.map((l) => (
-            <li key={l.id} className="p-3">
-              <p className="text-sm font-bold text-[var(--text)]">{l.action.replaceAll("_", " ")}</p>
-              <p className="text-xs text-[var(--dim)]">{l.actorName} · {tanggalWaktu(l.createdAt)}{l.detail ? ` · ${l.detail}` : ""}</p>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <div className="mt-6">
-        <GhostButton onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>Kembali ke atas</GhostButton>
-      </div>
-    </div>
-  );
-}
-
 function RoleEditor() {
   const { token } = useApp();
   const queryClient = useQueryClient();
@@ -2378,12 +2410,13 @@ function RoleEditor() {
     onSuccess: () => {
       setMsg("Peran tersimpan.");
       void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      void queryClient.invalidateQueries({ queryKey: ["staff-overview"] });
     },
     onError: (e) => setMsg(e instanceof Error ? e.message : "Gagal menyimpan peran."),
   });
   const ALL_ROLES = ["member", "pemilik", "penjual", "admin", "superadmin"];
   return (
-    <section className="mt-6 rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]">
+    <section className="rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]">
       <SectionTitle>Ubah peran akun</SectionTitle>
       <label className="sr-only" htmlFor="role-search">Cari akun untuk diubah perannya</label>
       <input id="role-search" {...FIELDS.listUsersAdmin.query} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari nama/email akun…" className={`${inputCls} min-h-11`} />
@@ -2450,4 +2483,441 @@ function RoleEditor() {
       )}
     </section>
   );
+}
+
+function StaffRolesSection() {
+  const { token } = useApp();
+  const queryClient = useQueryClient();
+  const [staff, setStaff] = useState({ name: "", email: "", phone: "", password: "", role: "admin" });
+  const [staffMsg, setStaffMsg] = useState<string | null>(null);
+  const staffMut = useMutation({
+    mutationFn: async () =>
+      await api.createStaffAccount({
+        sessionToken: token!,
+        name: staff.name.trim(),
+        email: staff.email.trim(),
+        phone: staff.phone,
+        password: staff.password,
+        roles: [staff.role as "admin" | "pemilik" | "penjual" | "member" | "superadmin"],
+        ownerTier: staff.role === "pemilik" ? "biasa" : undefined,
+      }),
+    onSuccess: () => {
+      setStaffMsg("Akun berhasil dibuat.");
+      setStaff({ name: "", email: "", phone: "", password: "", role: "admin" });
+      void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      void queryClient.invalidateQueries({ queryKey: ["staff-overview"] });
+    },
+    onError: (e) => setStaffMsg(e instanceof Error ? e.message : "Gagal membuat akun."),
+  });
+
+  return (
+    <div className="space-y-6">
+      <form
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          setStaffMsg(null);
+          if (staff.name.trim().length < 2) {
+            setStaffMsg("Isi nama akun.");
+            return;
+          }
+          if (staff.password.length < 8) {
+            setStaffMsg("Kata sandi awal minimal 8 karakter.");
+            return;
+          }
+          staffMut.mutate();
+        }}
+        className="space-y-3 rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]"
+      >
+        <SectionTitle>Buat akun (termasuk staf)</SectionTitle>
+        <p className="-mt-2 text-xs text-[var(--dim)]">
+          Peran Admin dan Superadmin hanya dibuat dari sini — tidak ada pendaftaran mandiri untuk staf.
+          Sampaikan kata sandi awal ke pemilik akun lewat jalur aman Anda sendiri.
+        </p>
+        <div>
+          <label htmlFor="staff-name" className={labelCls}>Nama</label>
+          <input id="staff-name" {...FIELDS.createStaffAccount.name} value={staff.name} onChange={(e) => setStaff({ ...staff, name: e.target.value })} className={inputCls} />
+        </div>
+        <div>
+          <label htmlFor="staff-email" className={labelCls}>Email</label>
+          <input id="staff-email" {...FIELDS.createStaffAccount.email} value={staff.email} onChange={(e) => setStaff({ ...staff, email: e.target.value })} className={inputCls} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="staff-phone" className={labelCls}>Nomor HP</label>
+            <input id="staff-phone" {...FIELDS.createStaffAccount.phone} value={staff.phone} onChange={(e) => setStaff({ ...staff, phone: e.target.value })} className={inputCls} inputMode="tel" />
+          </div>
+          <div>
+            <label htmlFor="staff-role" className={labelCls}>Peran utama</label>
+            <select id="staff-role" value={staff.role} onChange={(e) => setStaff({ ...staff, role: e.target.value })} className={inputCls}>
+              <option value="admin">Admin</option>
+              <option value="superadmin">Superadmin</option>
+              <option value="pemilik">Pemilik kos</option>
+              <option value="penjual">Penjual</option>
+              <option value="member">Member</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label htmlFor="staff-password" className={labelCls}>Kata sandi awal</label>
+          <input id="staff-password" {...FIELDS.createStaffAccount.password} value={staff.password} onChange={(e) => setStaff({ ...staff, password: e.target.value })} className={inputCls} autoComplete="new-password" />
+        </div>
+        {staffMsg && <p className="text-xs font-bold text-[var(--dim)]">{staffMsg}</p>}
+        <PrimaryButton type="submit" disabled={staffMut.isPending}>Buat akun</PrimaryButton>
+      </form>
+
+      <RoleEditor />
+    </div>
+  );
+}
+
+function SettingsAuditSection() {
+  const { token, boot } = useApp();
+  const queryClient = useQueryClient();
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  const settingsMut = useMutation({
+    mutationFn: async () => {
+      const nums: Record<string, number> = {};
+      for (const [k, v] of Object.entries(values)) {
+        if (v !== "") nums[k] = Number(v);
+      }
+      return await api.updateSettings({ sessionToken: token!, values: nums });
+    },
+    onSuccess: () => {
+      setSettingsMsg("Pengaturan tersimpan.");
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+    },
+    onError: (e) => setSettingsMsg(e instanceof Error ? e.message : "Gagal menyimpan."),
+  });
+
+  const logs = useQuery({
+    queryKey: ["audit-logs", token],
+    queryFn: () => api.listAuditLogs({ sessionToken: token!, limit: 100 }),
+    enabled: token != null,
+  });
+
+  const settings = boot?.settings ?? {};
+
+  return (
+    <div className="space-y-6">
+      <form
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          setSettingsMsg(null);
+          settingsMut.mutate();
+        }}
+        className="space-y-3 rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]"
+      >
+        <SectionTitle>Pengaturan sistem &amp; harga</SectionTitle>
+        <p className="-mt-2 text-xs text-[var(--dim)]">
+          Semua harga dan persentase di sini adalah nilai yang berlaku saat ini dan bisa diubah kapan saja.
+          Angka awal mengikuti usulan PRD Bab 9 (belum keputusan final).
+        </p>
+        {Object.entries(SETTING_LABELS).map(([key, label]) => (
+          <div key={key}>
+            <label htmlFor={`set-${key}`} className={labelCls}>{label}</label>
+            <input
+              id={`set-${key}`}
+              {...FIELDS.updateSettings.values}
+              inputMode="numeric"
+              value={values[key] ?? String(settings[key] ?? 0)}
+              onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+              className={inputCls}
+            />
+          </div>
+        ))}
+        {settingsMsg && <p className="text-xs font-bold text-[var(--dim)]">{settingsMsg}</p>}
+        <PrimaryButton type="submit" disabled={settingsMut.isPending}>Simpan pengaturan</PrimaryButton>
+      </form>
+
+      <section>
+        <SectionTitle>Audit log aktivitas staf</SectionTitle>
+        {logs.data && logs.data.logs.length === 0 && <p className="text-sm text-[var(--dim)]">Belum ada aktivitas staf tercatat.</p>}
+        <ul className="divide-y divide-[var(--border)] rounded-2xl bg-[var(--surface)] ring-1 ring-[var(--border)]">
+          {logs.data?.logs.map((l) => (
+            <li key={l.id} className="p-3">
+              <p className="text-sm font-bold text-[var(--text)]">{l.action.replaceAll("_", " ")}</p>
+              <p className="text-xs text-[var(--dim)]">{l.actorName} · {tanggalWaktu(l.createdAt)}{l.detail ? ` · ${l.detail}` : ""}</p>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+export function StaffDashboardScreen({
+  initialTab,
+  defaultToSuperIfSuper,
+}: {
+  initialTab?: string;
+  defaultToSuperIfSuper?: boolean;
+}) {
+  const { token, me } = useApp();
+  const isSuper = me?.roles.includes("superadmin") ?? false;
+
+  const resolveTab = (t?: string): StaffTabKey => {
+    if (!t) return defaultToSuperIfSuper && isSuper ? "keuangan" : "statistik";
+    if (t === "laporan") return "moderasi";
+    if (t === "master" || t === "banner" || t === "voucher") return "konten";
+    if (["keuangan", "staf", "pengaturan"].includes(t)) {
+      return isSuper ? (t as StaffTabKey) : "statistik";
+    }
+    if (["statistik", "moderasi", "verifikasi", "jasa", "konten", "pengguna"].includes(t)) {
+      return t as StaffTabKey;
+    }
+    return "statistik";
+  };
+
+  const [tab, setTab] = useState<StaffTabKey>(() => resolveTab(initialTab));
+  const [contentSubTab, setContentSubTab] = useState<ContentSubTab>(() => {
+    if (initialTab === "banner") return "banner";
+    if (initialTab === "voucher") return "voucher";
+    return "master";
+  });
+  const [modSubTab, setModSubTab] = useState<"listing" | "laporan">(() => {
+    return initialTab === "laporan" ? "laporan" : "listing";
+  });
+
+  const overview = useQuery({
+    queryKey: ["staff-overview", token],
+    queryFn: () => api.staffOverview({ sessionToken: token! }),
+    enabled: token != null,
+  });
+
+  if (!token || !me) {
+    return (
+      <div className="px-4 py-8">
+        <EmptyState title="Masuk dulu" body="Panel staf tersedia untuk staf yang masuk." />
+      </div>
+    );
+  }
+
+  const isStaff = me.roles.includes("admin") || isSuper;
+  if (!isStaff) {
+    return (
+      <div className="px-4 py-8">
+        <EmptyState
+          title="Akses Terbatas"
+          body="Halaman ini hanya dapat diakses oleh staf terdaftar (Admin atau Superadmin)."
+        />
+      </div>
+    );
+  }
+
+  const o = overview.data;
+
+  const tabs: { k: StaffTabKey; l: string; badge?: number }[] = [
+    { k: "statistik", l: "Statistik" },
+    {
+      k: "moderasi",
+      l: "Moderasi & Laporan",
+      badge: o ? o.pendingProperties + o.pendingItems + o.newReports : undefined,
+    },
+    {
+      k: "verifikasi",
+      l: "Verifikasi KTP",
+      badge: o && o.pendingVerifications > 0 ? o.pendingVerifications : undefined,
+    },
+    { k: "jasa", l: "Kelola Jasa" },
+    { k: "konten", l: "Master Data & Konten" },
+    { k: "pengguna", l: "Pengguna" },
+    ...(isSuper
+      ? [
+          {
+            k: "keuangan" as const,
+            l: "Keuangan",
+            badge: o && o.pendingPayments > 0 ? o.pendingPayments : undefined,
+          },
+          { k: "staf" as const, l: "Staf & Role" },
+          { k: "pengaturan" as const, l: "Pengaturan & Audit" },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="px-4 pb-8 pt-4">
+      {/* Header Mobile-Friendly */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-xl font-extrabold text-[var(--text)]">Dashboard Staf</h1>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                isSuper ? "bg-purple-600 text-white" : "bg-[#0b5ed7] text-white"
+              }`}
+            >
+              {isSuper ? "Superadmin" : "Admin"}
+            </span>
+          </div>
+          <p className="text-xs text-[var(--dim)]">
+            Masuk sebagai <strong className="text-[var(--text)]">{me.name}</strong> ({me.email})
+          </p>
+        </div>
+      </div>
+
+      {/* Ringkasan Statistik Utama */}
+      {o && (
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {[
+            { v: o.users, l: "Pengguna" },
+            { v: o.propertiesActive, l: "Kos aktif" },
+            { v: o.roomsAvailable, l: "Kamar siap" },
+            { v: o.itemsActive, l: "Barang aktif" },
+            { v: o.providers, l: "Layanan jasa" },
+            { v: o.pendingPayments, l: "Bayar tunggu", accent: isSuper && o.pendingPayments > 0 },
+          ].map((s) => (
+            <div
+              key={s.l}
+              className={`rounded-2xl bg-[var(--surface)] p-2.5 text-center ring-1 ${
+                s.accent ? "ring-[var(--accent)]" : "ring-[var(--border)]"
+              }`}
+            >
+              <p
+                className={`text-lg font-extrabold ${
+                  s.accent ? "text-[var(--accent)]" : "text-[var(--text)]"
+                }`}
+              >
+                {s.v}
+              </p>
+              <p className="text-[10px] font-bold text-[var(--dim)]">{s.l}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Antrean Tunggu Tindakan Cepat */}
+      {o && (
+        <section
+          aria-label="Info antrean staf"
+          className="mt-3 rounded-2xl bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]"
+        >
+          <p className="text-xs font-extrabold uppercase tracking-wide text-[var(--dim)]">
+            Antrean Menunggu Tindakan
+          </p>
+          <ul className="mt-2 space-y-2">
+            <li className="flex items-center justify-between gap-2">
+              <p className="text-xs text-[var(--text)]">
+                <span className="font-extrabold text-[var(--accent)]">{o.pendingVerifications}</span> KTP
+                menunggu verifikasi
+              </p>
+              <button
+                type="button"
+                onClick={() => setTab("verifikasi")}
+                className="min-h-8 shrink-0 rounded-lg bg-[var(--accent)] px-3 text-xs font-bold text-[var(--accent-ink)]"
+              >
+                Periksa
+              </button>
+            </li>
+            <li className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
+              <p className="text-xs text-[var(--text)]">
+                <span className="font-extrabold text-[var(--accent)]">
+                  {o.pendingProperties + o.pendingItems}
+                </span>{" "}
+                listing &middot;{" "}
+                <span className="font-extrabold text-[var(--accent)]">{o.newReports}</span> laporan baru
+              </p>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab("moderasi");
+                    setModSubTab("listing");
+                  }}
+                  className="min-h-8 shrink-0 rounded-lg bg-[var(--surface-2)] px-2.5 text-xs font-bold text-[var(--text)]"
+                >
+                  Listing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab("moderasi");
+                    setModSubTab("laporan");
+                  }}
+                  className="min-h-8 shrink-0 rounded-lg bg-[var(--surface-2)] px-2.5 text-xs font-bold text-[var(--text)]"
+                >
+                  Laporan
+                </button>
+              </div>
+            </li>
+            {isSuper && (
+              <li className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
+                <p className="text-xs text-[var(--text)]">
+                  <span className="font-extrabold text-[var(--accent)]">{o.pendingPayments}</span>{" "}
+                  pembayaran menunggu verifikasi
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTab("keuangan")}
+                  className="min-h-8 shrink-0 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]"
+                >
+                  Keuangan
+                </button>
+              </li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {/* Navigasi Tab Mobile-Friendly Scrollable */}
+      <div className="mt-4 flex gap-1.5 overflow-x-auto pb-2" role="tablist" aria-label="Menu navigasi dashboard staf">
+        {tabs.map((t) => (
+          <button
+            key={t.k}
+            role="tab"
+            aria-selected={tab === t.k}
+            type="button"
+            onClick={() => setTab(t.k)}
+            className={`min-h-9 shrink-0 rounded-full px-3.5 text-xs font-bold transition-colors ${
+              tab === t.k
+                ? "bg-[#0b5ed7] text-white"
+                : "bg-[var(--surface)] text-[var(--text)] ring-1 ring-[var(--border)]"
+            }`}
+          >
+            {t.l}
+            {t.badge != null && t.badge > 0 ? (
+              <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] ${
+                tab === t.k ? "bg-white/25 text-white" : "bg-[var(--accent)] text-[var(--accent-ink)]"
+              }`}>
+                {t.badge}
+              </span>
+            ) : null}
+          </button>
+        ))}
+      </div>
+
+      {/* Konten Tab */}
+      <div className="mt-4">
+        {tab === "statistik" && <KosStatsTab />}
+        {tab === "moderasi" && (
+          <ModerationReportsTab
+            activeSubTab={modSubTab}
+            onSubTabChange={setModSubTab}
+            pendingListingsCount={o ? o.pendingProperties + o.pendingItems : undefined}
+            pendingReportsCount={o?.newReports}
+          />
+        )}
+        {tab === "verifikasi" && <VerificationsTab />}
+        {tab === "jasa" && <JasaTab />}
+        {tab === "konten" && (
+          <ContentMasterTab
+            activeSubTab={contentSubTab}
+            onSubTabChange={setContentSubTab}
+          />
+        )}
+        {tab === "pengguna" && <UsersTab />}
+        {isSuper && tab === "keuangan" && <KeuanganSection />}
+        {isSuper && tab === "staf" && <StaffRolesSection />}
+        {isSuper && tab === "pengaturan" && <SettingsAuditSection />}
+      </div>
+    </div>
+  );
+}
+
+export function AdminScreen({ initialTab }: { initialTab?: any }) {
+  return <StaffDashboardScreen initialTab={initialTab} />;
+}
+
+export function SuperScreen() {
+  return <StaffDashboardScreen initialTab="keuangan" defaultToSuperIfSuper />;
 }
