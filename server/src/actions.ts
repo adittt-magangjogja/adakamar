@@ -10,7 +10,7 @@ z,
 type ActionsModule,
 type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { WILAYAH_INDONESIA } from "./wilayah-indonesia";
@@ -1086,71 +1086,111 @@ const catalogActions = {
         .orderBy(desc(schema.items.id))
         .limit(10);
       const names = await cityDistrictNames(db);
-      const newestItems = [];
-      for (const it of itemRows) {
-        const photos = await db
-          .select()
-          .from(schema.itemPhotos)
-          .where(eq(schema.itemPhotos.itemId, it.id))
-          .orderBy(asc(schema.itemPhotos.sortOrder))
-          .limit(1);
-        const first = photos[0];
-        const urls = first ? await photoUrls(ctx, [first.blobKey]) : [];
-        const promos = await activePromotions(db, "barang", it.id);
-        newestItems.push({
+      // Batch: satu query foto pertama + satu query promosi untuk semua
+      // barang — pola yang sama seperti propertyCards (sebelumnya ~2 query
+      // per barang).
+      const itemIds = itemRows.map((it) => it.id);
+      const [allItemPhotos, itemPromos] = await Promise.all([
+        itemIds.length > 0
+          ? db
+              .select()
+              .from(schema.itemPhotos)
+              .where(inArray(schema.itemPhotos.itemId, itemIds))
+              .orderBy(asc(schema.itemPhotos.sortOrder), asc(schema.itemPhotos.id))
+          : Promise.resolve([]),
+        activePromotionsMany(db, "barang", itemIds),
+      ]);
+      const firstItemPhotoKey = new Map<number, string>();
+      for (const ph of allItemPhotos) {
+        if (!firstItemPhotoKey.has(ph.itemId)) firstItemPhotoKey.set(ph.itemId, ph.blobKey);
+      }
+      const itemFirstKeys = [...firstItemPhotoKey.values()];
+      const itemFirstUrls = await photoUrls(ctx, itemFirstKeys);
+      const itemUrlByKey = new Map(itemFirstKeys.map((k, i) => [k, itemFirstUrls[i] ?? null]));
+      const newestItems = itemRows.map((it) => {
+        const firstKey = firstItemPhotoKey.get(it.id);
+        const promos = itemPromos.get(it.id) ?? {};
+        return {
           id: it.id,
           title: it.title,
           price: it.price,
           condition: it.condition,
           cityName: it.cityId != null ? (names.cities.get(it.cityId) ?? null) : null,
-          photoUrl: urls[0] ?? null,
+          photoUrl: firstKey ? (itemUrlByKey.get(firstKey) ?? null) : null,
           promoted: Object.keys(promos).length > 0,
-        });
-      }
+        };
+      });
       const providerRows = await db
         .select()
         .from(schema.serviceProviders)
         .where(eq(schema.serviceProviders.status, "aktif"))
         .orderBy(desc(schema.serviceProviders.id))
         .limit(10);
-      const providers = [];
-      for (const pv of providerRows) {
-        const photos = await db
-          .select()
-          .from(schema.providerPhotos)
-          .where(eq(schema.providerPhotos.providerId, pv.id))
-          .orderBy(asc(schema.providerPhotos.sortOrder))
-          .limit(1);
-        const first = photos[0];
-        const urls = first ? await photoUrls(ctx, [first.blobKey]) : [];
-        const revs = await db
-          .select()
-          .from(schema.reviews)
-          .where(eq(schema.reviews.providerId, pv.id));
-        const svcs = await db
-          .select()
-          .from(schema.services)
-          .where(
-            and(
-              eq(schema.services.providerId, pv.id),
-              eq(schema.services.active, true),
-            ),
-          );
-        providers.push({
+      // Batch: satu query foto + satu query review + satu query layanan
+      // untuk semua penyedia — sebelumnya ~3 query per penyedia.
+      const providerIds = providerRows.map((pv) => pv.id);
+      const [allProviderPhotos, allReviews, allServices] = await Promise.all([
+        providerIds.length > 0
+          ? db
+              .select()
+              .from(schema.providerPhotos)
+              .where(inArray(schema.providerPhotos.providerId, providerIds))
+              .orderBy(asc(schema.providerPhotos.sortOrder), asc(schema.providerPhotos.id))
+          : Promise.resolve([]),
+        providerIds.length > 0
+          ? db.select().from(schema.reviews).where(inArray(schema.reviews.providerId, providerIds))
+          : Promise.resolve([]),
+        providerIds.length > 0
+          ? db
+              .select()
+              .from(schema.services)
+              .where(
+                and(
+                  inArray(schema.services.providerId, providerIds),
+                  eq(schema.services.active, true),
+                ),
+              )
+          : Promise.resolve([]),
+      ]);
+      const firstProviderPhotoKey = new Map<number, string>();
+      for (const ph of allProviderPhotos) {
+        if (!firstProviderPhotoKey.has(ph.providerId)) {
+          firstProviderPhotoKey.set(ph.providerId, ph.blobKey);
+        }
+      }
+      const providerFirstKeys = [...firstProviderPhotoKey.values()];
+      const providerFirstUrls = await photoUrls(ctx, providerFirstKeys);
+      const providerUrlByKey = new Map(providerFirstKeys.map((k, i) => [k, providerFirstUrls[i] ?? null]));
+      const reviewAgg = new Map<number, { sum: number; count: number }>();
+      for (const r of allReviews) {
+        const acc = reviewAgg.get(r.providerId) ?? { sum: 0, count: 0 };
+        acc.sum += r.rating;
+        acc.count += 1;
+        reviewAgg.set(r.providerId, acc);
+      }
+      const minPriceByProvider = new Map<number, number>();
+      for (const s of allServices) {
+        const prev = minPriceByProvider.get(s.providerId);
+        if (prev == null || s.price < prev) minPriceByProvider.set(s.providerId, s.price);
+      }
+      const providers = providerRows.map((pv) => {
+        const firstKey = firstProviderPhotoKey.get(pv.id);
+        const agg = reviewAgg.get(pv.id);
+        const minPrice = minPriceByProvider.get(pv.id);
+        return {
           id: pv.id,
           name: pv.name,
           kind: pv.kind,
           cityName: pv.cityId != null ? (names.cities.get(pv.cityId) ?? null) : null,
-          photoUrl: urls[0] ?? null,
+          photoUrl: firstKey ? (providerUrlByKey.get(firstKey) ?? null) : null,
           rating:
-            revs.length > 0
-              ? Math.round((revs.reduce((s, r) => s + r.rating, 0) / revs.length) * 10) / 10
+            agg && agg.count > 0
+              ? Math.round((agg.sum / agg.count) * 10) / 10
               : null,
-          reviewCount: revs.length,
-          startingPrice:
-            svcs.length > 0 ? Math.min(...svcs.map((s) => s.price)) : null,
-        });
-      }
+          reviewCount: agg?.count ?? 0,
+          startingPrice: minPrice ?? null,
+        };
+      });
       return { featuredKos: featured, newestKos: newest, newestItems, providers };
     },
   }),
@@ -2286,6 +2326,37 @@ const interactionActions = {
       if (!p) throw new Error("Kos tidak ditemukan.");
       if (p.status !== "aktif") throw new Error("Kos ini sedang tidak menerima pengajuan.");
       if (p.ownerId === me.id) throw new Error("Anda tidak bisa mengajukan sewa di kos sendiri.");
+      // Tanggal masuk wajib format YYYY-MM-DD yang valid dan tidak di masa lalu.
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(args.checkInDate)) {
+        throw new Error("Tanggal masuk wajib diisi dengan format YYYY-MM-DD.");
+      }
+      const ciParts = args.checkInDate.split("-").map(Number);
+      const ciY = ciParts[0] ?? 0;
+      const ciM = ciParts[1] ?? 0;
+      const ciD = ciParts[2] ?? 0;
+      const parsed = new Date(ciY, ciM - 1, ciD);
+      if (parsed.getFullYear() !== ciY || parsed.getMonth() !== ciM - 1 || parsed.getDate() !== ciD) {
+        throw new Error("Tanggal masuk tidak valid.");
+      }
+      const today = new Date();
+      const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+      if (args.checkInDate < todayStr) {
+        throw new Error("Tanggal masuk tidak boleh di masa lalu.");
+      }
+      // Satu pengguna tidak boleh punya dua pengajuan menunggu untuk kos yang sama.
+      const pending = await db
+        .select({ id: schema.bookings.id })
+        .from(schema.bookings)
+        .where(
+          and(
+            eq(schema.bookings.userId, me.id),
+            eq(schema.bookings.propertyId, p.id),
+            eq(schema.bookings.status, "menunggu"),
+          ),
+        );
+      if (pending.length > 0) {
+        throw new Error("Anda sudah punya pengajuan sewa yang masih menunggu untuk kos ini.");
+      }
       const inserted = await db
         .insert(schema.bookings)
         .values({
@@ -2880,8 +2951,8 @@ const manageActions = {
       const p = rows[0];
       if (!p) throw new Error("Listing tidak ditemukan.");
       if (!(await canManageProperty(me, p))) throw new Error("Anda tidak mengelola listing ini.");
-      if (args.status === "aktif" && p.status === "ditolak") {
-        throw new Error("Listing yang ditolak harus diajukan ulang lewat status Menunggu Moderasi.");
+      if (args.status === "aktif" && p.status !== "nonaktif" && p.status !== "penuh") {
+        throw new Error("Status listing tidak bisa diubah ke aktif dari status saat ini. Listing yang menunggu moderasi atau ditolak harus disetujui Admin/Superadmin.");
       }
       if (args.status === "menunggu" && p.status !== "ditolak" && p.status !== "nonaktif") {
         throw new Error("Hanya listing ditolak/nonaktif yang bisa diajukan ulang.");
@@ -4219,6 +4290,9 @@ const shopActions = {
       if (amount <= 0) {
         throw new Error("Harga paket ini belum diatur Superadmin, jadi belum bisa dibeli.");
       }
+      // Satu voucher hanya sekali per pengguna (migrasi 0014): cek
+      // pemakaian sebelumnya sebelum potongan dihitung.
+      let usedCoupon: typeof schema.coupons.$inferSelect | null = null;
       if (args.couponCode) {
         const coupons = await db
           .select()
@@ -4226,6 +4300,17 @@ const shopActions = {
           .where(eq(schema.coupons.code, args.couponCode.toUpperCase()));
         const c = coupons[0];
         if (!c || !c.active) throw new Error("Kode voucher tidak valid atau sudah tidak aktif.");
+        const used = await db
+          .select({ id: schema.couponRedemptions.id })
+          .from(schema.couponRedemptions)
+          .where(
+            and(
+              eq(schema.couponRedemptions.couponId, c.id),
+              eq(schema.couponRedemptions.userId, me.id),
+            ),
+          );
+        if (used.length > 0) throw new Error("Kode voucher ini sudah pernah Anda pakai.");
+        usedCoupon = c;
         amount = Math.round(amount * (1 - c.discountPercent / 100));
       }
       const code = `AKM-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
@@ -4247,6 +4332,13 @@ const shopActions = {
         .returning({ id: schema.paymentTransactions.id });
       const row = inserted[0];
       if (!row) throw new Error("Gagal membuat transaksi.");
+      if (usedCoupon) {
+        await db.insert(schema.couponRedemptions).values({
+          couponId: usedCoupon.id,
+          userId: me.id,
+          transactionId: row.id,
+        });
+      }
       await notifySuperadmins(db, "Pembayaran menunggu verifikasi", `${def.name} — ${code}.`, "pembayaran");
       ctx.invalidateQueries();
       return { transactionId: row.id, code, amount };
@@ -4762,6 +4854,7 @@ const staffActions = {
       const rows = await db.select().from(schema.properties).where(eq(schema.properties.id, args.id));
       const p = rows[0];
       if (!p) throw new Error("Listing tidak ditemukan.");
+      if (p.status !== "menunggu") throw new Error("Listing ini tidak sedang menunggu moderasi.");
       if (!args.approve && !args.note) throw new Error("Penolakan wajib disertai alasan.");
       await db
         .update(schema.properties)
@@ -4802,6 +4895,7 @@ const staffActions = {
       const rows = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
       const it = rows[0];
       if (!it) throw new Error("Barang tidak ditemukan.");
+      if (it.status !== "menunggu") throw new Error("Barang ini tidak sedang menunggu moderasi.");
       if (!args.approve && !args.note) throw new Error("Penolakan wajib disertai alasan.");
       await db
         .update(schema.items)
@@ -5014,6 +5108,7 @@ const staffActions = {
       const rows = await db.select().from(schema.verificationRequests).where(eq(schema.verificationRequests.id, args.id));
       const v = rows[0];
       if (!v) throw new Error("Pengajuan tidak ditemukan.");
+      if (v.status !== "menunggu") throw new Error("Pengajuan verifikasi ini sudah diselesaikan.");
       if (!args.approve && !args.note) throw new Error("Penolakan wajib disertai alasan.");
       await db
         .update(schema.verificationRequests)
@@ -5078,20 +5173,32 @@ const staffActions = {
       requireRole(me, "admin", "superadmin");
       // Tolak penghapusan bila kota masih dipakai — kalau tidak, kos/barang/
       // jasa/kata kunci yang merujuk kota ini jadi yatim (cityId menunjuk
-      // baris yang sudah tidak ada).
+      // baris yang sudah tidak ada). Referensi lewat districtId ikut
+      // dihitung: properti/barang/jasa dengan cityId null tapi districtId
+      // di kecamatan kota ini juga menghalangi penghapusan, kalau tidak
+      // districtId-nya jadi yatim saat kecamatan ikut terhapus.
+      const districtRows = await db
+        .select({ id: schema.districts.id })
+        .from(schema.districts)
+        .where(eq(schema.districts.cityId, args.id));
+      const districtIds = districtRows.map((d) => d.id);
+      const cityOrDistrict = (cityCol: any, districtCol: any) =>
+        districtIds.length > 0
+          ? or(eq(cityCol, args.id), inArray(districtCol, districtIds))
+          : eq(cityCol, args.id);
       const [props, items, providers, keywords] = await Promise.all([
         db
           .select({ id: schema.properties.id })
           .from(schema.properties)
-          .where(eq(schema.properties.cityId, args.id)),
+          .where(cityOrDistrict(schema.properties.cityId, schema.properties.districtId)),
         db
           .select({ id: schema.items.id })
           .from(schema.items)
-          .where(eq(schema.items.cityId, args.id)),
+          .where(cityOrDistrict(schema.items.cityId, schema.items.districtId)),
         db
           .select({ id: schema.serviceProviders.id })
           .from(schema.serviceProviders)
-          .where(eq(schema.serviceProviders.cityId, args.id)),
+          .where(cityOrDistrict(schema.serviceProviders.cityId, schema.serviceProviders.districtId)),
         db
           .select({ id: schema.placeKeywords.id })
           .from(schema.placeKeywords)
@@ -5277,6 +5384,16 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
+      // Tolak penghapusan bila kategori masih dipakai barang.
+      const used = await db
+        .select({ id: schema.items.id })
+        .from(schema.items)
+        .where(eq(schema.items.categoryId, args.id));
+      if (used.length > 0) {
+        throw new Error(
+          `Kategori ini masih dipakai oleh ${used.length} barang. Hapus atau pindahkan dulu sebelum menghapus kategori.`,
+        );
+      }
       await db.delete(schema.itemCategories).where(eq(schema.itemCategories.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -5687,6 +5804,11 @@ const staffActions = {
           .update(schema.paymentTransactions)
           .set({ status: "gagal" })
           .where(eq(schema.paymentTransactions.id, tx.id));
+        // Pembayaran gagal = voucher belum terpakai: lepas pencatatan
+        // pemakaian agar pembeli bisa memakai voucher itu lagi.
+        await db
+          .delete(schema.couponRedemptions)
+          .where(eq(schema.couponRedemptions.transactionId, tx.id));
         await notify(db, tx.userId, "Pembayaran tidak terverifikasi", `Pembayaran ${tx.packageName} (${tx.code}) dinyatakan gagal. Hubungi admin bila ini keliru.`, "pembayaran");
         await audit(db, me.id, "pembayaran_tolak", `${tx.code} Rp${tx.amount}`);
         ctx.invalidateQueries();

@@ -527,6 +527,33 @@ export const coupons = sqliteTable("coupons", {  id: integer("id").primaryKey({ 
   createdAt: ts("created_at"),
 });
 
+// Pencatatan pemakaian voucher (migrasi 0014): satu voucher hanya bisa
+// dipakai satu kali per pengguna — unique(coupon_id, user_id). Baris
+// dibuat saat transaksi pembelian dibuat, dan dihapus bila pembayaran
+// ditolak Superadmin sehingga voucher bisa dipakai lagi.
+export const couponRedemptions = sqliteTable(
+  "coupon_redemptions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    couponId: integer("coupon_id")
+      .notNull()
+      .references(() => coupons.id),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    transactionId: integer("transaction_id").references(
+      () => paymentTransactions.id,
+    ),
+    usedAt: ts("used_at"),
+  },
+  (t) => [
+    uniqueIndex("coupon_redemptions_coupon_id_user_id_unique").on(
+      t.couponId,
+      t.userId,
+    ),
+  ],
+);
+
 // ---------------------------------------------------------------- moderasi
 
 export const reports = sqliteTable("reports", {

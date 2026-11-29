@@ -92,6 +92,13 @@
       "when": 1795768000000,
       "tag": "0013_auth_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1795799425485,
+      "tag": "0014_coupon_redemptions",
+      "breakpoints": true
     }
   ]
 }
