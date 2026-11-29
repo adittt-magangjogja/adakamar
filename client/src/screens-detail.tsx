@@ -243,6 +243,15 @@ export function PropertyDetailScreen({ id }: { id: number }) {
             Laporkan
           </button>
         </div>
+        {compareIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => go({ name: "compare" })}
+            className="mx-auto block text-xs font-bold text-[var(--accent)] underline underline-offset-2"
+          >
+            Lihat perbandingan ({compareIds.length} kos)
+          </button>
+        )}
         <p className="text-center text-xs text-[var(--dim)]">Dilihat {p.views} kali · Dipasang {tanggal(p.createdAt)}</p>
       </div>
 

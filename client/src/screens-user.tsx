@@ -283,6 +283,7 @@ export function CompareScreen() {
                 <button
                   type="button"
                   onClick={() => go({ name: "property", id: p.id })}
+                  aria-label={`Lihat detail ${p.title}`}
                   className="mt-3 min-h-9 w-full rounded-lg bg-[var(--accent)] text-xs font-bold text-[var(--accent-ink)]"
                 >
                   Lihat detail
