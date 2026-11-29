@@ -161,28 +161,59 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
     }
     setLocationSearchBusy(true);
     try {
-      const parts = query.split(",").map((part) => part.trim()).filter(Boolean);
-      const attempts = [query];
-      while (attempts.length < 3 && parts.length > 1) {
-        parts.shift();
-        attempts.push(parts.join(", "));
-      }
+      const rawParts = query.split(",").map((part) => part.trim()).filter(Boolean);
+      const cleanedParts = rawParts
+        .map((part, index) => {
+          let cleaned = part
+            .replace(/\b(?:Kec\.?|Kecamatan|Kab\.?|Kabupaten)\b/gi, "")
+            .replace(/\bDaerah\s+Istimewa\b/gi, "")
+            .replace(/\bDIY\b/gi, "")
+            .replace(/\b\d{5}\b/g, "")
+            .trim();
+          if (index === 0) cleaned = cleaned.replace(/^(?:Jalan|Jl\.?)\s+/i, "").trim();
+          return cleaned;
+        })
+        .filter(Boolean)
+        .filter((part, index, all) => all.findIndex((candidate) => candidate.toLowerCase() === part.toLowerCase()) === index);
+      const attempts = [
+        cleanedParts,
+        cleanedParts.slice(1),
+        cleanedParts.slice(2),
+        cleanedParts.slice(-2),
+      ]
+        .map((parts) => parts.join(", "))
+        .filter((attempt, index, all) => attempt && all.indexOf(attempt) === index);
+      let networkFailed = false;
       for (let index = 0; index < attempts.length; index += 1) {
-        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=id&q=${encodeURIComponent(attempts[index]!)}`, {
-          headers: { Accept: "application/json" },
-        });
-        if (!response.ok) throw new Error("Pencarian lokasi gagal.");
-        const results = (await response.json()) as Array<{ lat: string; lon: string }>;
-        const result = results[0];
-        if (!result) continue;
-        const la = Number(result.lat);
-        const ln = Number(result.lon);
-        if (!Number.isFinite(la) || !Number.isFinite(ln)) continue;
-        pickPoint(la, ln);
-        if (index > 0) setLocationSearchNote("Lokasi perkiraan di tingkat kecamatan/desa, geser penanda ke titik yang tepat.");
-        return;
+        const keyword = attempts[index]!;
+        console.debug("Nominatim pencarian lokasi", { keyword, attempt: index + 1 });
+        try {
+          const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=id&q=${encodeURIComponent(keyword)}`, {
+            headers: { Accept: "application/json" },
+          });
+          if (!response.ok) throw new TypeError("network");
+          const results = (await response.json()) as Array<{ lat: string; lon: string }>;
+          console.debug("Nominatim hasil lokasi", { keyword, count: results.length });
+          const result = results[0];
+          if (result) {
+            const la = Number(result.lat);
+            const ln = Number(result.lon);
+            if (Number.isFinite(la) && Number.isFinite(ln)) {
+              pickPoint(la, ln);
+              if (index > 0) setLocationSearchNote("Lokasi perkiraan di tingkat kecamatan/desa, geser penanda ke titik yang tepat.");
+              return;
+            }
+          }
+        } catch (e) {
+          networkFailed = true;
+          console.debug("Nominatim gagal", { keyword, error: e });
+          break;
+        }
+        if (index < attempts.length - 1) await new Promise((resolve) => setTimeout(resolve, 1000));
       }
-      setLocationSearchError("Lokasi tidak ditemukan, coba tempel koordinat atau tautan Google Maps.");
+      setLocationSearchError(networkFailed
+        ? "Gagal menghubungi layanan peta. Periksa koneksi internet, lalu coba lagi."
+        : "Lokasi tidak ditemukan, coba tempel koordinat atau tautan Google Maps.");
     } catch (e) {
       setLocationSearchError(e instanceof Error ? e.message : "Pencarian lokasi gagal.");
     } finally {
