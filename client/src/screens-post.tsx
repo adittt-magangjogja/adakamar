@@ -128,6 +128,7 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
   const [locationQuery, setLocationQuery] = useState("");
   const [locationSearchBusy, setLocationSearchBusy] = useState(false);
   const [locationSearchError, setLocationSearchError] = useState<string | null>(null);
+  const [locationSearchNote, setLocationSearchNote] = useState<string | null>(null);
 
   // Nama wilayah perkiraan untuk titik terpilih, dari Nominatim
   // OpenStreetMap (gratis; panggilan dibatasi 1/detik di modul geo).
@@ -141,9 +142,14 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
   }
 
   async function searchLocation() {
-    const query = locationQuery.trim();
-    if (!query || locationSearchBusy) return;
+    if (locationSearchBusy) return;
+    const query = locationQuery.trim() || form.address.trim();
     setLocationSearchError(null);
+    setLocationSearchNote(null);
+    if (!query) {
+      setLocationSearchError("Isi alamat atau tempel tautan/koordinat dulu.");
+      return;
+    }
     const parsed = parseLocationInput(query);
     if (parsed === "short-link") {
       setLocationSearchError("Tautan pendek tidak bisa dibaca. Buka tautannya di browser, lalu salin alamat panjang dari kolom alamat browser dan tempel di sini.");
@@ -155,20 +161,28 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
     }
     setLocationSearchBusy(true);
     try {
-      const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=id&q=${encodeURIComponent(query)}`, {
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) throw new Error("Pencarian lokasi gagal.");
-      const results = (await response.json()) as Array<{ lat: string; lon: string }>;
-      const result = results[0];
-      if (!result) {
-        setLocationSearchError("Lokasi tidak ditemukan, coba tempel koordinat atau tautan Google Maps.");
+      const parts = query.split(",").map((part) => part.trim()).filter(Boolean);
+      const attempts = [query];
+      while (attempts.length < 3 && parts.length > 1) {
+        parts.shift();
+        attempts.push(parts.join(", "));
+      }
+      for (let index = 0; index < attempts.length; index += 1) {
+        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=id&q=${encodeURIComponent(attempts[index]!)}`, {
+          headers: { Accept: "application/json" },
+        });
+        if (!response.ok) throw new Error("Pencarian lokasi gagal.");
+        const results = (await response.json()) as Array<{ lat: string; lon: string }>;
+        const result = results[0];
+        if (!result) continue;
+        const la = Number(result.lat);
+        const ln = Number(result.lon);
+        if (!Number.isFinite(la) || !Number.isFinite(ln)) continue;
+        pickPoint(la, ln);
+        if (index > 0) setLocationSearchNote("Lokasi perkiraan di tingkat kecamatan/desa, geser penanda ke titik yang tepat.");
         return;
       }
-      const la = Number(result.lat);
-      const ln = Number(result.lon);
-      if (!Number.isFinite(la) || !Number.isFinite(ln)) throw new Error("Lokasi tidak valid.");
-      pickPoint(la, ln);
+      setLocationSearchError("Lokasi tidak ditemukan, coba tempel koordinat atau tautan Google Maps.");
     } catch (e) {
       setLocationSearchError(e instanceof Error ? e.message : "Pencarian lokasi gagal.");
     } finally {
@@ -369,20 +383,23 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
         </div>
         <div>
           <label htmlFor="prop-location-search" className={labelCls}>Cari lokasi di peta</label>
-          <div className="flex gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <input
               id="prop-location-search"
               value={locationQuery}
               onChange={(e) => setLocationQuery(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchLocation(); } }}
               placeholder="Tempel tautan Google Maps, koordinat, atau cari alamat"
-              className={`${inputCls} min-w-0 flex-1`}
+              className={`${inputCls} min-w-0 w-full flex-1`}
             />
-            <GhostButton onClick={() => void searchLocation()} disabled={locationSearchBusy}>
-              {locationSearchBusy ? "Mencari..." : "Cari di peta"}
-            </GhostButton>
+            <div className="w-full shrink-0 sm:w-auto">
+              <GhostButton onClick={() => void searchLocation()} disabled={locationSearchBusy}>
+                {locationSearchBusy ? "Mencari..." : "Cari di peta"}
+              </GhostButton>
+            </div>
           </div>
           <FieldError msg={locationSearchError} />
+          {locationSearchNote && <p className="mt-1 text-xs text-[var(--dim)]">{locationSearchNote}</p>}
           <span className={`${labelCls} mt-3`}>Titik lokasi di peta (OpenStreetMap)</span>
           <OsmMap lat={latNum} lng={lngNum} label="Titik lokasi kos" onPick={pickPoint} height={240} focusZoom={17} />
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
