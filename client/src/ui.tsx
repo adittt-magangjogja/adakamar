@@ -243,7 +243,7 @@ export function PhotoUploader({
 // ------------------------------------------------------------ kartu katalog
 
 export function KosCard({ card }: { card: PropertyCard }) {
-  const { go, toggleCompare, compareIds, favoriteKeys, token, me } = useApp();
+  const { go, favoriteKeys, token, me } = useApp();
   const favMut = useMutation({
     mutationFn: async () =>
       token
@@ -251,7 +251,6 @@ export function KosCard({ card }: { card: PropertyCard }) {
         : { favorited: false },
   });
   const isFav = favoriteKeys.has(`kos:${card.id}`);
-  const inCompare = compareIds.includes(card.id);
   return (
     <article className="overflow-hidden rounded-2xl bg-[var(--surface)] shadow-sm ring-1 ring-[var(--border)]">
       <button
@@ -312,12 +311,11 @@ export function KosCard({ card }: { card: PropertyCard }) {
         </button>
         <button
           type="button"
-          aria-label={inCompare ? `Keluarkan ${card.title} dari perbandingan` : `Bandingkan ${card.title}`}
-          onClick={() => toggleCompare(card.id)}
-          disabled={!inCompare && compareIds.length >= 3}
-          className={`flex min-h-9 flex-1 items-center justify-center rounded-lg text-xs font-bold disabled:opacity-40 ${inCompare ? "bg-[#0b5ed7] text-white" : "bg-[var(--surface-2)] text-[var(--text)]"}`}
+          aria-label={`Lihat detail ${card.title}`}
+          onClick={() => go({ name: "property", id: card.id })}
+          className="flex min-h-9 flex-1 items-center justify-center rounded-lg bg-[var(--surface-2)] text-xs font-bold text-[var(--text)]"
         >
-          {inCompare ? "✓ Dibandingkan" : "Bandingkan"}
+          Lihat Detail
         </button>
         {me == null && <span className="hidden" />}
       </div>

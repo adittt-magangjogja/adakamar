@@ -4,9 +4,7 @@ import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import {
 AppCtx,
-loadCompare,
 loadToken,
-saveCompare,
 saveToken,
 type AppState,
 type View,
@@ -23,7 +21,6 @@ AccountScreen,
 AuthScreen,
 ChatRoomScreen,
 ChatsScreen,
-CompareScreen,
 FavoritesScreen,
 MyOrdersScreen,
 NotificationsScreen,
@@ -67,7 +64,6 @@ function rootOf(view: View): string {
     case "postProvider":
       return "post";
     case "favorites":
-    case "compare":
       return "favorites";
     default:
       return "account";
@@ -78,7 +74,6 @@ export function App() {
   const queryClient = useQueryClient();
   const [token, setTokenState] = useState<string | null>(() => loadToken());
   const [stack, setStack] = useState<View[]>([{ name: "home" }]);
-  const [compareIds, setCompareIds] = useState<number[]>(() => loadCompare());
   const view = stack[stack.length - 1] ?? { name: "home" as const };
 
   const setToken = useCallback((t: string | null) => {
@@ -134,17 +129,6 @@ export function App() {
   const back = useCallback(() => {
     setStack((s) => (s.length > 1 ? s.slice(0, -1) : s));
   }, []);
-  const toggleCompare = useCallback((id: number) => {
-    setCompareIds((ids) => {
-      const next = ids.includes(id)
-        ? ids.filter((x) => x !== id)
-        : ids.length >= 3
-          ? ids
-          : [...ids, id];
-      saveCompare(next);
-      return next;
-    });
-  }, []);
   const refreshFavorites = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["favorites"] });
   }, [queryClient]);
@@ -162,12 +146,10 @@ export function App() {
       view,
       go,
       back,
-      compareIds,
-      toggleCompare,
       favoriteKeys,
       refreshFavorites,
     }),
-    [token, setToken, boot.data, view, go, back, compareIds, toggleCompare, favoriteKeys, refreshFavorites],
+    [token, setToken, boot.data, view, go, back, favoriteKeys, refreshFavorites],
   );
 
   const needsSetup = boot.data?.needsSetup === true && boot.data.me == null;
@@ -197,19 +179,6 @@ export function App() {
               </span>
             )}
             <span className="flex-1" />
-            {compareIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => go({ name: "compare" })}
-                aria-label={`Bandingkan ${compareIds.length} kos`}
-                className="relative flex min-h-10 items-center rounded-full bg-[var(--surface)] px-3 text-sm font-bold text-[var(--text)] ring-1 ring-[var(--border)]"
-              >
-                Bandingkan
-                <span className="ml-1 flex h-5 w-5 items-center justify-center rounded-full bg-[#ff7a1a] text-[11px] font-extrabold text-white">
-                  {compareIds.length}
-                </span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => go({ name: "chats" })}
@@ -250,7 +219,6 @@ export function App() {
               {view.name === "provider" && <ProviderDetailScreen id={view.id} />}
               {view.name === "shop" && <ShopScreen sellerId={view.sellerId} />}
               {view.name === "favorites" && <FavoritesScreen />}
-              {view.name === "compare" && <CompareScreen />}
               {view.name === "post" && <PostScreen />}
               {view.name === "postProperty" && (
                 <PropertyFormScreen editId={view.editId} ownerUserId={view.ownerUserId} />

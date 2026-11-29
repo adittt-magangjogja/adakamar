@@ -14,26 +14,80 @@ import { and, asc, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { WILAYAH_INDONESIA } from "./wilayah-indonesia";
+import { privileged } from "@space/privileged";
 
 type Db = ReturnType<Ctx["db"]>;
 
 // ------------------------------------------------------------ kata sandi
+// Hash/verifikasi Argon2id berjalan di fungsi privileged (Bun.password di
+// server/src/privileged.ts) karena kode aksi tidak boleh menyentuh global
+// Bun; format hash-nya identik dengan versi repo ("$argon2id$...").
 
-async function hashPassword(plain: string): Promise<string> {
-  // Argon2id via Bun: salt acak per kata sandi dan sengaja lambat, sehingga
-  // bocornya database tidak lagi membuat semua kata sandi mudah ditebak.
-  return Bun.password.hash(plain, { algorithm: "argon2id" });
+async function hashPassword(ctx: Ctx, plain: string): Promise<string> {
+  const { hash } = await ctx.executePrivileged(privileged.hashPasswordArgon2, {
+    plain,
+  });
+  return hash;
 }
 
-async function passwordMatches(stored: string, given: string): Promise<boolean> {
-  // Tidak ada lagi fallback plaintext: hash lama berformat SHA-256
-  // ("sha256:...") maupun plaintext tidak akan lolos verifikasi, jadi akun
-  // lama harus mengatur ulang kata sandinya.
-  try {
-    return await Bun.password.verify(given, stored);
-  } catch {
-    return false;
+async function legacySha256(plain: string): Promise<string> {
+  // Skema hash LAMA aplikasi sebelum penggabungan (SHA-256 dengan garam
+  // tetap "adakamar-v1:"). Hanya dipakai untuk memverifikasi kata sandi
+  // akun yang dibuat sebelum migrasi ke Argon2id — tidak pernah dipakai
+  // untuk menyimpan kata sandi baru.
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`adakamar-v1:${plain}`),
+  );
+  const hex = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `sha256:${hex}`;
+}
+
+function isLegacyHash(stored: string): boolean {
+  // Hash Argon2id dari Bun diawali "$argon2". Apa pun selain itu adalah
+  // format lama: "sha256:..." atau plaintext warisan paling awal.
+  return !stored.startsWith("$argon2");
+}
+
+async function passwordMatches(
+  ctx: Ctx,
+  stored: string,
+  given: string,
+): Promise<boolean> {
+  if (stored.startsWith("$argon2")) {
+    const { ok } = await ctx.executePrivileged(
+      privileged.verifyPasswordArgon2,
+      { plain: given, stored },
+    );
+    return ok;
   }
+  // Jalur migrasi transparan: akun lama diverifikasi dengan skema lamanya
+  // (SHA-256 atau plaintext warisan), lalu hash-nya langsung diganti
+  // Argon2id oleh pemanggil (login) setelah verifikasi berhasil — lihat
+  // upgradeLegacyHash. Akun lama TIDAK perlu reset kata sandi.
+  if (stored.startsWith("sha256:")) {
+    return (await legacySha256(given)) === stored;
+  }
+  return stored === given;
+}
+
+async function upgradeLegacyHash(
+  ctx: Ctx,
+  db: Db,
+  userId: number,
+  stored: string,
+  plain: string,
+): Promise<void> {
+  // Dipanggil setelah login berhasil: bila hash tersimpan masih format
+  // lama, simpan ulang kata sandi yang barusan terbukti benar sebagai
+  // Argon2id. Setelah ini akun tersebut sepenuhnya memakai skema baru.
+  if (!isLegacyHash(stored)) return;
+  await db
+    .update(schema.users)
+    .set({ passwordHash: await hashPassword(ctx, plain) })
+    .where(eq(schema.users.id, userId));
 }
 
 // ------------------------------------------------------------ sesi & peran
@@ -163,9 +217,21 @@ const UPLOAD_MAX_PER_DAY = 20;
 const UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 function isUniqueViolation(e: unknown): boolean {
-  return (
-    e instanceof Error && e.message.includes("UNIQUE constraint failed")
-  );
+  // Di runtime artifact (libsql), pesan SQLite asli ada di rantai `cause`
+  // error Drizzle ("Failed query: ..."), bukan di message terluar seperti
+  // di bun:sqlite — jadi periksa seluruh rantai dan kode constraint-nya.
+  let cur: unknown = e;
+  for (let i = 0; i < 5 && cur instanceof Error; i++) {
+    if (
+      cur.message.includes("UNIQUE constraint failed") ||
+      cur.message.includes("SQLITE_CONSTRAINT_UNIQUE") ||
+      cur.message.includes("SQLITE_CONSTRAINT_PRIMARYKEY")
+    ) {
+      return true;
+    }
+    cur = cur.cause;
+  }
+  return false;
 }
 
 async function checkRateLimit(
@@ -188,8 +254,22 @@ async function checkRateLimit(
 
 // Mencatat satu percobaan untuk kunci rate limit. Jendela yang sudah
 // kedaluwarsa direset; balapan insert (dua percobaan bersamaan) ditangani
-// lewat constraint unik pada kunci.
+// lewat constraint unik pada kunci. Kegagalan pencatatan TIDAK PERNAH
+// menggagalkan tindakan utamanya (login/daftar/unggah): error apa pun di
+// sini ditelan agar pesan error tindakan utama yang sampai ke pengguna.
 async function recordAttempt(
+  db: Db,
+  key: string,
+  windowMs: number,
+): Promise<void> {
+  try {
+    await recordAttemptInner(db, key, windowMs);
+  } catch {
+    // Sengaja ditelan — lihat komentar di atas.
+  }
+}
+
+async function recordAttemptInner(
   db: Db,
   key: string,
   windowMs: number,
@@ -619,6 +699,7 @@ const authActions = {
   }),
 
   setupSuperadmin: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Membuat akun superadmin pertama saat aplikasi pertama kali dibuka (hanya berhasil bila belum ada superadmin).",
     request: z.object({
@@ -651,7 +732,7 @@ const authActions = {
           name: args.name,
           email: args.email.toLowerCase(),
           phone: args.phone,
-          passwordHash: await hashPassword(args.password),
+          passwordHash: await hashPassword(ctx, args.password),
         })
         .returning({ id: schema.users.id });
       const row = inserted[0];
@@ -688,6 +769,7 @@ const authActions = {
   }),
 
   register: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Mendaftarkan akun Member baru dengan nama, email, nomor HP, dan kata sandi; mengembalikan token sesi.",
     request: z.object({
@@ -716,7 +798,7 @@ const authActions = {
           name: args.name,
           email,
           phone: args.phone,
-          passwordHash: await hashPassword(args.password),
+          passwordHash: await hashPassword(ctx, args.password),
         })
         .returning({ id: schema.users.id });
       const row = inserted[0];
@@ -742,6 +824,7 @@ const authActions = {
   }),
 
   login: defineAction({
+    privileged: [privileged.hashPasswordArgon2, privileged.verifyPasswordArgon2],
     description:
       "Masuk dengan email dan kata sandi; mengembalikan token sesi dan profil pengguna beserta semua perannya.",
     request: z.object({
@@ -759,13 +842,16 @@ const authActions = {
         .from(schema.users)
         .where(eq(schema.users.email, email));
       const user = rows[0];
-      if (!user || !(await passwordMatches(user.passwordHash, args.password))) {
+      if (!user || !(await passwordMatches(ctx, user.passwordHash, args.password))) {
         await recordAttempt(db, rateKey, LOGIN_WINDOW_MS);
         throw new Error("Email atau kata sandi salah.");
       }
       if (user.status !== "aktif") {
         throw new Error("Akun ini sedang nonaktif. Hubungi admin adakamar.id.");
       }
+      // Migrasi transparan: hash lama (SHA-256/plaintext) yang barusan
+      // terbukti cocok langsung disimpan ulang sebagai Argon2id.
+      await upgradeLegacyHash(ctx, db, user.id, user.passwordHash, args.password);
       await clearRateLimit(db, rateKey);
       const token = await createSession(db, user.id);
       const me = await toSessionUser(db, user);
@@ -819,6 +905,7 @@ const authActions = {
   }),
 
   changePassword: defineAction({
+    privileged: [privileged.hashPasswordArgon2, privileged.verifyPasswordArgon2],
     description: "Mengganti kata sandi pengguna yang masuk.",
     request: z.object({
       sessionToken: z.string().max(200),
@@ -834,12 +921,12 @@ const authActions = {
         .from(schema.users)
         .where(eq(schema.users.id, me.id));
       const user = rows[0];
-      if (!user || !(await passwordMatches(user.passwordHash, args.oldPassword))) {
+      if (!user || !(await passwordMatches(ctx, user.passwordHash, args.oldPassword))) {
         throw new Error("Kata sandi lama salah.");
       }
       await db
         .update(schema.users)
-        .set({ passwordHash: await hashPassword(args.newPassword) })
+        .set({ passwordHash: await hashPassword(ctx, args.newPassword) })
         .where(eq(schema.users.id, me.id));
       // Sesi lain milik pengguna dicabut: sesi yang dicuri tetap hidup
       // bila hanya kata sandi yang diganti. Sesi saat ini dipertahankan.
@@ -1408,34 +1495,6 @@ const catalogActions = {
           createdAt: p.createdAt.toISOString(),
         },
       };
-    },
-  }),
-
-  compareProperties: defineAction({
-    description:
-      "Memuat hingga 3 kartu kos untuk dibandingkan berdampingan (harga, fasilitas, tipe penghuni, kamar tersedia).",
-    request: z.object({ ids: z.array(z.number().int().positive()).min(1).max(3) }),
-    response: z.object({
-      properties: z.array(
-        propertyCardShape.extend({ facilities: z.array(z.string()) }),
-      ),
-    }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.properties)
-        .where(inArray(schema.properties.id, args.ids));
-      const cards = await propertyCards(ctx, db, rows);
-      const out = [];
-      for (const card of cards) {
-        const facRows = await db
-          .select()
-          .from(schema.propertyFacilities)
-          .where(eq(schema.propertyFacilities.propertyId, card.id));
-        out.push({ ...card, facilities: facRows.map((f) => f.facility) });
-      }
-      return { properties: out };
     },
   }),
 
@@ -5594,6 +5653,7 @@ const staffActions = {
   }),
 
   createStaffAccount: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Superadmin membuat akun baru dengan peran apa pun (termasuk Admin dan Superadmin — peran staf tidak bisa mendaftar sendiri), lengkap dengan tingkat pemilik bila perlu.",
     request: z.object({
@@ -5624,7 +5684,7 @@ const staffActions = {
           name: args.name,
           email,
           phone: args.phone,
-          passwordHash: await hashPassword(args.password),
+          passwordHash: await hashPassword(ctx, args.password),
         })
         .returning({ id: schema.users.id });
       const row = inserted[0];
@@ -6398,6 +6458,7 @@ const staffActions = {
   }),
 
   seedSampleListings: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Menanam data contoh yang DIMINTA Danny agar tampilan listing bisa dilihat: 4 listing kos aktif (putra/putri/campur di Yogyakarta & Sleman) dan 6 barang kos aktif (kasur, lemari, meja belajar, kipas angin, rice cooker, kulkas mini), semuanya berlabel \"Contoh\" di judul dan dimiliki dua akun contoh berlabel jelas (Pemilik Contoh & Penjual Contoh). Idempoten dua lapis seperti seedSampleBanners: penanda di tabel settings membuat aksi hanya berjalan sekali, dan setiap akun/listing/barang juga dicek keberadaannya per baris sebelum ditambah. Baris yang ditanam adalah baris properties/items biasa berstatus aktif sehingga bisa diubah/dinonaktifkan/dihapus Danny dari Panel Admin seperti listing biasa. Foto tidak diunggah: kartu dan galeri menampilkan ilustrasi kamar bawaan aplikasi untuk listing tanpa foto. Tidak menyentuh data master wilayah, banner, atau akun yang sudah ada.",
     request: z.object({ sessionToken: tokenArg }),
@@ -6444,8 +6505,7 @@ const staffActions = {
             name: args.name,
             email: args.email,
             phone: "",
-            passwordHash: await hashPassword(
-              `contoh-tidak-untuk-login-${crypto.randomUUID()}`,
+            passwordHash: await hashPassword(ctx, `contoh-tidak-untuk-login-${crypto.randomUUID()}`,
             ),
           })
           .returning({ id: schema.users.id });

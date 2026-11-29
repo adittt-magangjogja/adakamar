@@ -167,7 +167,7 @@ export function AuthScreen({ mode }: { mode: "login" | "register" | "setup" }) {
   );
 }
 
-// ------------------------------------------------------------ favorit & bandingkan
+// ------------------------------------------------------------ favorit
 
 export function FavoritesScreen() {
   const { token, go } = useApp();
@@ -181,7 +181,7 @@ export function FavoritesScreen() {
       <div className="px-4 py-8">
         <EmptyState
           title="Masuk untuk melihat favorit"
-          body="Simpan kos dan barang yang menarik, lalu bandingkan sebelum memutuskan."
+          body="Simpan kos dan barang yang menarik, lalu buka detailnya sebelum memutuskan."
           action={
             <button type="button" onClick={() => go({ name: "auth", mode: "login" })} className="min-h-11 rounded-xl bg-[var(--accent)] px-5 text-sm font-bold text-[var(--accent-ink)]">
               Masuk
@@ -238,66 +238,6 @@ export function FavoritesScreen() {
             ))}
           </div>
         </section>
-      )}
-    </div>
-  );
-}
-
-export function CompareScreen() {
-  const { compareIds, toggleCompare, go } = useApp();
-  const compare = useQuery({
-    queryKey: ["compare", compareIds],
-    queryFn: () => api.compareProperties({ ids: compareIds }),
-    enabled: compareIds.length > 0,
-  });
-  return (
-    <div className="px-4 pb-6 pt-4">
-      <h1 className="mb-1 text-xl font-extrabold text-[var(--text)]">Bandingkan kos</h1>
-      <p className="mb-4 text-sm text-[var(--dim)]">Maksimal 3 kos berdampingan: harga, fasilitas, dan ketersediaan.</p>
-      {compareIds.length === 0 && (
-        <EmptyState
-          title="Belum ada kos yang dibandingkan"
-          body="Tekan tombol Bandingkan pada kartu kos (maksimal 3) untuk melihatnya berdampingan di sini."
-          action={
-            <button type="button" onClick={() => go({ name: "search", tab: "kos" })} className="min-h-11 rounded-xl bg-[var(--accent)] px-5 text-sm font-bold text-[var(--accent-ink)]">
-              Cari kos
-            </button>
-          }
-        />
-      )}
-      {compare.data && (
-        <div className={`grid gap-3 ${compare.data.properties.length === 3 ? "grid-cols-3" : compare.data.properties.length === 2 ? "grid-cols-2" : "grid-cols-1"}`}>
-          {compare.data.properties.map((p) => (
-            <article key={p.id} className="overflow-hidden rounded-2xl bg-[var(--surface)] ring-1 ring-[var(--border)]">
-              {p.photoUrl && <img src={p.photoUrl} alt={p.title} className="aspect-[4/3] w-full object-cover" />}
-              <div className="p-3">
-                <p className="text-sm font-extrabold text-[var(--accent)]">{rp(p.effectiveMonthly)}/bln</p>
-                <h3 className="mt-0.5 line-clamp-2 text-xs font-bold text-[var(--text)]">{p.title}</h3>
-                <dl className="mt-2 space-y-1 text-[11px] text-[var(--dim)]">
-                  <div><dt className="font-bold">Lokasi</dt><dd className="text-[var(--text)]">{[p.districtName, p.cityName].filter(Boolean).join(", ") || "—"}</dd></div>
-                  <div><dt className="font-bold">Penghuni</dt><dd className="text-[var(--text)]">{p.genderType}</dd></div>
-                  <div><dt className="font-bold">Kamar tersedia</dt><dd className="text-[var(--text)]">{p.availableRooms} / {p.totalRooms}</dd></div>
-                  <div><dt className="font-bold">Tingkat</dt><dd className="text-[var(--text)]">{p.tier === "pro" ? "Pro (dikelola adakamar)" : "Biasa"}</dd></div>
-                  <div><dt className="font-bold">Fasilitas</dt><dd className="text-[var(--text)]">{p.facilities.length > 0 ? p.facilities.join(", ") : "—"}</dd></div>
-                </dl>
-                <button
-                  type="button"
-                  onClick={() => go({ name: "property", id: p.id })}
-                  className="mt-3 min-h-9 w-full rounded-lg bg-[var(--accent)] text-xs font-bold text-[var(--accent-ink)]"
-                >
-                  Lihat detail
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleCompare(p.id)}
-                  className="mt-2 min-h-9 w-full rounded-lg bg-[var(--surface-2)] text-xs font-bold text-[var(--text)]"
-                >
-                  Keluarkan
-                </button>
-              </div>
-            </article>
-          ))}
-        </div>
       )}
     </div>
   );
@@ -375,9 +315,6 @@ export function AccountScreen() {
         </button>
         <button type="button" className={menuItem} onClick={() => go({ name: "favorites" })}>
           Favorit <span className="text-[var(--dim)]">Kos & barang tersimpan</span>
-        </button>
-        <button type="button" className={menuItem} onClick={() => go({ name: "compare" })}>
-          Bandingkan kos <span className="text-[var(--dim)]">Maksimal 3 kos</span>
         </button>
         <button type="button" className={menuItem} onClick={() => go({ name: "notifications" })}>
           Notifikasi{" "}

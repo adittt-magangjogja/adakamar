@@ -85,7 +85,7 @@ function useWhatsapp(targetType: "kos" | "barang" | "jasa", targetId: number, fa
 // ------------------------------------------------------------ Detail kos
 
 export function PropertyDetailScreen({ id }: { id: number }) {
-  const { token, me, go, toggleCompare, compareIds, favoriteKeys } = useApp();
+  const { token, me, go, favoriteKeys } = useApp();
   const queryClient = useQueryClient();
   const [reportOpen, setReportOpen] = useState(false);
   const [bookingOpen, setBookingOpen] = useState(false);
@@ -116,7 +116,6 @@ export function PropertyDetailScreen({ id }: { id: number }) {
     );
   }
   const isFav = favoriteKeys.has(`kos:${id}`);
-  const inCompare = compareIds.includes(id);
   return (
     <div className="pb-40">
       <Gallery urls={p.photoUrls} alt={p.title} />
@@ -225,15 +224,6 @@ export function PropertyDetailScreen({ id }: { id: number }) {
             className={`min-h-11 flex-1 rounded-xl text-sm font-bold ${isFav ? "bg-[#fdecea] text-[#b42318]" : "bg-[var(--surface)] text-[var(--text)] ring-1 ring-[var(--border)]"}`}
           >
             {isFav ? "♥ Di favorit" : "♡ Simpan favorit"}
-          </button>
-          <button
-            type="button"
-            onClick={() => toggleCompare(id)}
-            disabled={!inCompare && compareIds.length >= 3}
-            aria-pressed={inCompare}
-            className={`min-h-11 flex-1 rounded-xl text-sm font-bold disabled:opacity-40 ${inCompare ? "bg-[#0b5ed7] text-white" : "bg-[var(--surface)] text-[var(--text)] ring-1 ring-[var(--border)]"}`}
-          >
-            {inCompare ? "✓ Dibandingkan" : "Bandingkan"}
           </button>
           <button
             type="button"
