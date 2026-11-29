@@ -37,7 +37,6 @@ export type View =
   | { name: "provider"; id: number }
   | { name: "shop"; sellerId: number }
   | { name: "favorites" }
-  | { name: "compare" }
   | { name: "post" }
   | { name: "postProperty"; editId?: number; ownerUserId?: number }
   | { name: "postItem"; editId?: number }
@@ -64,8 +63,6 @@ export interface AppState {
   view: View;
   go: (v: View) => void;
   back: () => void;
-  compareIds: number[];
-  toggleCompare: (id: number) => void;
   favoriteKeys: Set<string>;
   refreshFavorites: () => void;
 }
@@ -79,8 +76,6 @@ export function useApp(): AppState {
 }
 
 const TOKEN_KEY = "adakamar-token";
-const COMPARE_KEY = "adakamar-compare";
-
 export function loadToken(): string | null {
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -95,27 +90,6 @@ export function saveToken(t: string | null): void {
     else localStorage.removeItem(TOKEN_KEY);
   } catch {
     // penyimpanan tidak tersedia; sesi hanya di memori
-  }
-}
-
-export function loadCompare(): number[] {
-  try {
-    const raw = localStorage.getItem(COMPARE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((n): n is number => typeof n === "number").slice(0, 3)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveCompare(ids: number[]): void {
-  try {
-    localStorage.setItem(COMPARE_KEY, JSON.stringify(ids));
-  } catch {
-    // abaikan
   }
 }
 
