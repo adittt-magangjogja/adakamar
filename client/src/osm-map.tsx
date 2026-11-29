@@ -26,6 +26,7 @@ export function OsmMap({
   label,
   onPick,
   height = 220,
+  focusZoom,
 }: {
   /** null = belum ada titik; peta tampil tanpa penanda. */
   lat: number | null;
@@ -34,6 +35,7 @@ export function OsmMap({
   /** Bila diisi, peta bisa diklik & penanda bisa digeser untuk memilih titik. */
   onPick?: (lat: number, lng: number) => void;
   height?: number;
+  focusZoom?: number;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -114,8 +116,8 @@ export function OsmMap({
       });
       markerRef.current = marker;
     }
-    map.panTo([lat, lng]);
-  }, [lat, lng, label]);
+    map.setView([lat, lng], focusZoom ?? map.getZoom());
+  }, [lat, lng, label, focusZoom]);
 
   return (
     <div

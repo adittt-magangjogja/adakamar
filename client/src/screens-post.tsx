@@ -4,7 +4,7 @@ import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { Check, Circle } from "lucide-react";
-import { FASILITAS_ICONS, FASILITAS_OPTIONS, rp, useApp } from "./lib";
+import { FASILITAS_ICONS, FASILITAS_OPTIONS, parseLocationInput, rp, useApp } from "./lib";
 import { requestPosition, reverseGeocode } from "./geo";
 import { OsmMap } from "./osm-map";
 import {
@@ -125,6 +125,9 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
   const [locBusy, setLocBusy] = useState(false);
   const [locError, setLocError] = useState<string | null>(null);
   const [areaName, setAreaName] = useState<string | null>(null);
+  const [locationQuery, setLocationQuery] = useState("");
+  const [locationSearchBusy, setLocationSearchBusy] = useState(false);
+  const [locationSearchError, setLocationSearchError] = useState<string | null>(null);
 
   // Nama wilayah perkiraan untuk titik terpilih, dari Nominatim
   // OpenStreetMap (gratis; panggilan dibatasi 1/detik di modul geo).
@@ -135,6 +138,42 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
   function pickPoint(la: number, ln: number) {
     setForm((f) => ({ ...f, latitude: la.toFixed(6), longitude: ln.toFixed(6) }));
     void lookupArea(la, ln);
+  }
+
+  async function searchLocation() {
+    const query = locationQuery.trim();
+    if (!query || locationSearchBusy) return;
+    setLocationSearchError(null);
+    const parsed = parseLocationInput(query);
+    if (parsed === "short-link") {
+      setLocationSearchError("Tautan pendek tidak bisa dibaca. Buka tautannya di browser, lalu salin alamat panjang dari kolom alamat browser dan tempel di sini.");
+      return;
+    }
+    if (parsed) {
+      pickPoint(parsed.lat, parsed.lng);
+      return;
+    }
+    setLocationSearchBusy(true);
+    try {
+      const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=id&q=${encodeURIComponent(query)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) throw new Error("Pencarian lokasi gagal.");
+      const results = (await response.json()) as Array<{ lat: string; lon: string }>;
+      const result = results[0];
+      if (!result) {
+        setLocationSearchError("Lokasi tidak ditemukan, coba tempel koordinat atau tautan Google Maps.");
+        return;
+      }
+      const la = Number(result.lat);
+      const ln = Number(result.lon);
+      if (!Number.isFinite(la) || !Number.isFinite(ln)) throw new Error("Lokasi tidak valid.");
+      pickPoint(la, ln);
+    } catch (e) {
+      setLocationSearchError(e instanceof Error ? e.message : "Pencarian lokasi gagal.");
+    } finally {
+      setLocationSearchBusy(false);
+    }
   }
 
   // "Pakai lokasi saya": Geolocation API browser (gratis, tanpa kunci API).
@@ -329,8 +368,23 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
           </div>
         </div>
         <div>
-          <span className={labelCls}>Titik lokasi di peta (OpenStreetMap)</span>
-          <OsmMap lat={latNum} lng={lngNum} label="Titik lokasi kos" onPick={pickPoint} height={240} />
+          <label htmlFor="prop-location-search" className={labelCls}>Cari lokasi di peta</label>
+          <div className="flex gap-2">
+            <input
+              id="prop-location-search"
+              value={locationQuery}
+              onChange={(e) => setLocationQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void searchLocation(); } }}
+              placeholder="Tempel tautan Google Maps, koordinat, atau cari alamat"
+              className={`${inputCls} min-w-0 flex-1`}
+            />
+            <GhostButton onClick={() => void searchLocation()} disabled={locationSearchBusy}>
+              {locationSearchBusy ? "Mencari..." : "Cari di peta"}
+            </GhostButton>
+          </div>
+          <FieldError msg={locationSearchError} />
+          <span className={`${labelCls} mt-3`}>Titik lokasi di peta (OpenStreetMap)</span>
+          <OsmMap lat={latNum} lng={lngNum} label="Titik lokasi kos" onPick={pickPoint} height={240} focusZoom={17} />
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
             <button
               type="button"

@@ -93,6 +93,38 @@ export function saveToken(t: string | null): void {
   }
 }
 
+export type ParsedLocation = { lat: number; lng: number };
+
+function validLocation(lat: number, lng: number): ParsedLocation | null {
+  return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
+    ? { lat, lng }
+    : null;
+}
+
+function coordinatePair(value: string): ParsedLocation | null {
+  const match = value.trim().match(/^\s*(-?\d+(?:\.\d+)?)\s*(?:,|\s)\s*(-?\d+(?:\.\d+)?)\s*$/);
+  return match ? validLocation(Number(match[1]), Number(match[2])) : null;
+}
+
+export function parseLocationInput(value: string): ParsedLocation | "short-link" | null {
+  const text = value.trim();
+  const direct = coordinatePair(text);
+  if (direct) return direct;
+  if (/https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps)\//i.test(text)) return "short-link";
+  const patterns = [
+    /@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
+    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+    /[?&]q=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
+    /[?&]ll=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    const point = match ? validLocation(Number(match[1]), Number(match[2])) : null;
+    if (point) return point;
+  }
+  return null;
+}
+
 export function rp(n: number | null | undefined): string {
   if (n == null) return "—";
   return `Rp${n.toLocaleString("id-ID")}`;
