@@ -184,6 +184,33 @@ export const propertyFacilities = sqliteTable("property_facilities", {
   facility: text("facility").notNull(),
 });
 
+// Tempat terdekat dari kos — DIISI MANUAL oleh pemilik/admin saat
+// posting/ubah listing (keputusan Danny 2026-11-30, menggantikan peta di
+// halaman detail). Jarak disimpan dalam meter; tampilan mengubahnya ke
+// m/km. Listing lama tanpa baris di tabel ini tidak menampilkan bagian
+// "Tempat Terdekat" sama sekali.
+export const propertyNearbyPlaces = sqliteTable("property_nearby_places", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  propertyId: integer("property_id")
+    .notNull()
+    .references(() => properties.id),
+  category: text("category", {
+    enum: [
+      "makan",
+      "minimarket",
+      "ibadah",
+      "kampus",
+      "rumah_sakit",
+      "belanja",
+      "transportasi",
+      "lainnya",
+    ],
+  }).notNull(),
+  name: text("name").notNull(),
+  distanceMeters: integer("distance_meters").notNull().default(0),
+  sortOrder: integer("sort_order").notNull().default(0),
+});
+
 export const propertyPhotos = sqliteTable("property_photos", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   propertyId: integer("property_id")

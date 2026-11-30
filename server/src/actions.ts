@@ -1064,6 +1064,12 @@ const authActions = {
 
 // ------------------------------------------------------------ katalog
 
+const nearbyPlaceShape = z.object({
+  category: z.string(),
+  name: z.string(),
+  distanceMeters: z.number(),
+});
+
 const propertyCardShape = z.object({
   id: z.number(),
   title: z.string(),
@@ -1486,6 +1492,12 @@ const catalogActions = {
         ownerId: z.number(),
         ownerName: z.string(),
         ownerVerified: z.boolean(),
+        // Sejak kapan akun pemilik terdaftar + jumlah pengajuan sewa
+        // pemilik ini yang selesai (diterima/selesai) untuk kartu pemilik.
+        ownerSince: z.string(),
+        ownerTransactions: z.number(),
+        nearbyPlaces: z.array(nearbyPlaceShape),
+        recommendations: z.array(propertyCardShape),
         chatTargetUserId: z.number(),
         chatTargetLabel: z.string(),
         whatsapp: z.string().nullable(),
@@ -1513,7 +1525,7 @@ const catalogActions = {
           .where(eq(schema.properties.id, p.id));
       }
       const names = await cityDistrictNames(db);
-      const [photoRows, facRows, ownerRows] = await Promise.all([
+      const [photoRows, facRows, ownerRows, nearbyRows] = await Promise.all([
         db
           .select()
           .from(schema.propertyPhotos)
@@ -1524,8 +1536,46 @@ const catalogActions = {
           .from(schema.propertyFacilities)
           .where(eq(schema.propertyFacilities.propertyId, p.id)),
         db.select().from(schema.users).where(eq(schema.users.id, p.ownerId)),
+        db
+          .select()
+          .from(schema.propertyNearbyPlaces)
+          .where(eq(schema.propertyNearbyPlaces.propertyId, p.id))
+          .orderBy(asc(schema.propertyNearbyPlaces.sortOrder), asc(schema.propertyNearbyPlaces.id)),
       ]);
       const owner = ownerRows[0];
+      // Transaksi berhasil pemilik: pengajuan sewa pada semua listing
+      // pemilik ini yang berstatus diterima atau selesai.
+      const ownerPropertyRows = await db
+        .select({ id: schema.properties.id })
+        .from(schema.properties)
+        .where(eq(schema.properties.ownerId, p.ownerId));
+      const ownerPropertyIds = ownerPropertyRows.map((r) => r.id);
+      const ownerBookings =
+        ownerPropertyIds.length > 0
+          ? await db
+              .select({ status: schema.bookings.status })
+              .from(schema.bookings)
+              .where(inArray(schema.bookings.propertyId, ownerPropertyIds))
+          : [];
+      const ownerTransactions = ownerBookings.filter(
+        (b) => b.status === "diterima" || b.status === "selesai",
+      ).length;
+      // Rekomendasi "Kamu mungkin menyukainya": kos aktif lain, kota yang
+      // sama lebih dulu, lalu yang paling banyak dilihat.
+      const otherRows = await db
+        .select()
+        .from(schema.properties)
+        .where(eq(schema.properties.status, "aktif"));
+      const recRows = otherRows
+        .filter((r) => r.id !== p.id)
+        .sort((a, b) => {
+          const sameCity =
+            (b.cityId != null && b.cityId === p.cityId ? 1 : 0) -
+            (a.cityId != null && a.cityId === p.cityId ? 1 : 0);
+          return sameCity || b.views - a.views;
+        })
+        .slice(0, 4);
+      const recommendations = await propertyCards(ctx, db, recRows);
       const promos = await activePromotions(db, "kos", p.id);
       // Kos Pro: chat ditangani tim adakamar (akun superadmin) lebih dulu.
       const chatTargetUserId =
@@ -1558,6 +1608,14 @@ const catalogActions = {
           ownerId: p.ownerId,
           ownerName: owner?.name ?? "Pemilik",
           ownerVerified: owner?.verified ?? false,
+          ownerSince: (owner?.createdAt ?? p.createdAt).toISOString(),
+          ownerTransactions,
+          nearbyPlaces: nearbyRows.map((n) => ({
+            category: n.category,
+            name: n.name,
+            distanceMeters: n.distanceMeters,
+          })),
+          recommendations,
           chatTargetUserId,
           chatTargetLabel:
             p.tier === "pro" ? "Tim adakamar" : (owner?.name ?? "Pemilik"),
@@ -2793,6 +2851,27 @@ const propertyInput = z.object({
   whatsapp: z.string().trim().max(25).default(""),
   facilities: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
   photoKeys: z.array(z.string().max(300)).max(15).default([]),
+  // Tempat terdekat yang diisi manual pemilik/admin (menggantikan peta di
+  // halaman detail): kategori + nama tempat + jarak dalam meter.
+  nearbyPlaces: z
+    .array(
+      z.object({
+        category: z.enum([
+          "makan",
+          "minimarket",
+          "ibadah",
+          "kampus",
+          "rumah_sakit",
+          "belanja",
+          "transportasi",
+          "lainnya",
+        ]),
+        name: z.string().trim().min(1).max(120),
+        distanceMeters: z.number().int().min(0).max(1_000_000),
+      }),
+    )
+    .max(30)
+    .default([]),
 });
 
 async function canManageProperty(
@@ -2997,6 +3076,17 @@ const manageActions = {
           db.insert(schema.propertyPhotos).values({ propertyId: row.id, blobKey: k, sortOrder: i }),
         );
       });
+      input.nearbyPlaces.forEach((np, i) => {
+        stmts.push(
+          db.insert(schema.propertyNearbyPlaces).values({
+            propertyId: row.id,
+            category: np.category,
+            name: np.name,
+            distanceMeters: np.distanceMeters,
+            sortOrder: i,
+          }),
+        );
+      });
       const [first, ...rest] = stmts;
       if (first) await db.batch([first, ...rest]);
       if (ownerId === me.id) await addRole(db, me.id, "pemilik");
@@ -3066,12 +3156,24 @@ const manageActions = {
         .where(eq(schema.properties.id, p.id));
       await db.delete(schema.propertyFacilities).where(eq(schema.propertyFacilities.propertyId, p.id));
       await db.delete(schema.propertyPhotos).where(eq(schema.propertyPhotos.propertyId, p.id));
+      await db.delete(schema.propertyNearbyPlaces).where(eq(schema.propertyNearbyPlaces.propertyId, p.id));
       const stmts: BatchItem<"sqlite">[] = [];
       input.facilities.forEach((f) => {
         stmts.push(db.insert(schema.propertyFacilities).values({ propertyId: p.id, facility: f }));
       });
       input.photoKeys.forEach((k, i) => {
         stmts.push(db.insert(schema.propertyPhotos).values({ propertyId: p.id, blobKey: k, sortOrder: i }));
+      });
+      input.nearbyPlaces.forEach((np, i) => {
+        stmts.push(
+          db.insert(schema.propertyNearbyPlaces).values({
+            propertyId: p.id,
+            category: np.category,
+            name: np.name,
+            distanceMeters: np.distanceMeters,
+            sortOrder: i,
+          }),
+        );
       });
       const [first, ...rest] = stmts;
       if (first) await db.batch([first, ...rest]);
@@ -3139,6 +3241,7 @@ const manageActions = {
         facilities: z.array(z.string()),
         photoKeys: z.array(z.string()),
         photoUrls: z.array(z.string().nullable()),
+        nearbyPlaces: z.array(nearbyPlaceShape),
         status: z.string(),
       }),
     }),
@@ -3149,13 +3252,18 @@ const manageActions = {
       const p = rows[0];
       if (!p) throw new Error("Listing tidak ditemukan.");
       if (!(await canManageProperty(me, p))) throw new Error("Anda tidak mengelola listing ini.");
-      const [facRows, photoRows] = await Promise.all([
+      const [facRows, photoRows, nearbyRows] = await Promise.all([
         db.select().from(schema.propertyFacilities).where(eq(schema.propertyFacilities.propertyId, p.id)),
         db
           .select()
           .from(schema.propertyPhotos)
           .where(eq(schema.propertyPhotos.propertyId, p.id))
           .orderBy(asc(schema.propertyPhotos.sortOrder)),
+        db
+          .select()
+          .from(schema.propertyNearbyPlaces)
+          .where(eq(schema.propertyNearbyPlaces.propertyId, p.id))
+          .orderBy(asc(schema.propertyNearbyPlaces.sortOrder), asc(schema.propertyNearbyPlaces.id)),
       ]);
       return {
         property: {
@@ -3179,6 +3287,11 @@ const manageActions = {
           facilities: facRows.map((f) => f.facility),
           photoKeys: photoRows.map((f) => f.blobKey),
           photoUrls: await photoUrls(ctx, photoRows.map((f) => f.blobKey)),
+          nearbyPlaces: nearbyRows.map((n) => ({
+            category: n.category,
+            name: n.name,
+            distanceMeters: n.distanceMeters,
+          })),
           status: p.status,
         },
       };
@@ -7025,6 +7138,151 @@ const staffActions = {
       );
       ctx.invalidateQueries();
       return { propertiesSeeded, itemsSeeded, skipped: false };
+    },
+  }),
+
+  seedSampleNearbyPlaces: defineAction({
+    description:
+      "Mengisi data contoh \"Tempat Terdekat\" untuk 4 listing kos contoh (Melati/Anggrek/Cempaka/Flamboyan) yang ditanam seedSampleListings sebelum fitur tempat terdekat ada, supaya bagian Tempat Terdekat langsung terlihat di halaman detail kos contoh: tiap kos diberi 5-6 tempat yang masuk akal dengan lokasinya di Yogyakarta/Sleman (kampus, minimarket, masjid, warung makan, apotek, rumah sakit, dll.) lengkap dengan kategori dan jarak meter. HANYA menyentuh listing milik akun Pemilik Contoh yang judulnya persis judul contoh dan yang BELUM punya baris tempat terdekat sama sekali — listing asli pengguna dan isi manual admin tidak pernah diubah. Idempoten: penanda di tabel settings membuat aksi hanya berjalan sekali. Boleh dipanggil tanpa sesi oleh pemanggilan sistem satu kali (post-submit) karena cakupannya sempit dan datanya tetap; bila token sesi disertakan, token itu wajib milik superadmin.",
+    request: z.object({ sessionToken: tokenArg }),
+    response: z.object({
+      propertiesFilled: z.number(),
+      placesSeeded: z.number(),
+      skipped: z.boolean(),
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{
+      propertiesFilled: number;
+      placesSeeded: number;
+      skipped: boolean;
+    }> {
+      const db = ctx.db<typeof schema>();
+      // Panggilan UI (dengan token) wajib superadmin; panggilan sistem
+      // satu kali tanpa token diizinkan karena aksi ini hanya menulis
+      // data contoh tetap ke listing contoh (lihat deskripsi aksi).
+      if (args.sessionToken) {
+        const me = await requireUser(db, args.sessionToken);
+        requireRole(me, "superadmin");
+      }
+      const marker = await db
+        .select()
+        .from(schema.settings)
+        .where(eq(schema.settings.key, "tempat_terdekat_contoh_ditanam"));
+      if (marker.length > 0) {
+        return { propertiesFilled: 0, placesSeeded: 0, skipped: true };
+      }
+      const ownerRows = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.email, "pemilik.contoh@adakamar.id"));
+      const owner = ownerRows[0];
+      if (!owner) {
+        // Listing contoh belum ditanam — jangan pasang penanda, supaya
+        // aksi masih bisa berjalan setelah listing contoh ada.
+        return { propertiesFilled: 0, placesSeeded: 0, skipped: true };
+      }
+
+      // Rencana tempat terdekat per judul kos contoh, disesuaikan dengan
+      // kawasan contohnya (koordinat contoh di seedSampleListings).
+      type NearbyCategory =
+        (typeof schema.propertyNearbyPlaces.$inferInsert)["category"];
+      const plans: {
+        title: string;
+        places: { category: NearbyCategory; name: string; distanceMeters: number }[];
+      }[] = [
+        {
+          // Depok, Sleman — kawasan Bulaksumur/UGM.
+          title: "Kos Contoh Melati — Putra Dekat UGM",
+          places: [
+            { category: "makan", name: "Warung Burjo & Indomie 24 Jam", distanceMeters: 200 },
+            { category: "minimarket", name: "Indomaret Caturtunggal", distanceMeters: 350 },
+            { category: "kampus", name: "Universitas Gadjah Mada (UGM)", distanceMeters: 500 },
+            { category: "ibadah", name: "Masjid Kampus UGM", distanceMeters: 900 },
+            { category: "lainnya", name: "Apotek K-24 Gejayan", distanceMeters: 1100 },
+            { category: "rumah_sakit", name: "RSUP Dr. Sardjito", distanceMeters: 1800 },
+          ],
+        },
+        {
+          // Gondokusuman, Yogyakarta — kawasan Demangan/Jl. Solo.
+          title: "Kos Contoh Anggrek — Putri Gondokusuman",
+          places: [
+            { category: "makan", name: "Warung Makan Bu Tini", distanceMeters: 200 },
+            { category: "minimarket", name: "Alfamart Demangan", distanceMeters: 300 },
+            { category: "belanja", name: "Galeria Mall Yogyakarta", distanceMeters: 800 },
+            { category: "kampus", name: "Kampus UIN Sunan Kalijaga", distanceMeters: 1200 },
+            { category: "ibadah", name: "Masjid Syuhada Kotabaru", distanceMeters: 1500 },
+            { category: "rumah_sakit", name: "RS Bethesda Yogyakarta", distanceMeters: 1700 },
+          ],
+        },
+        {
+          // Mlati, Sleman — kawasan Jombor/Jl. Magelang.
+          title: "Kos Contoh Cempaka — Campur Mlati",
+          places: [
+            { category: "makan", name: "Warung Sate & Tongseng Pak Dul", distanceMeters: 350 },
+            { category: "minimarket", name: "Indomaret Jl. Magelang", distanceMeters: 400 },
+            { category: "ibadah", name: "Masjid Al-Ikhlas Mlati", distanceMeters: 600 },
+            { category: "kampus", name: "Kampus UTY Jombor", distanceMeters: 1300 },
+            { category: "transportasi", name: "Terminal Jombor", distanceMeters: 1400 },
+            { category: "belanja", name: "Jogja City Mall", distanceMeters: 1900 },
+          ],
+        },
+        {
+          // Umbulharjo, Yogyakarta — kawasan Prawirotaman.
+          title: "Kos Contoh Flamboyan — Campur Umbulharjo",
+          places: [
+            { category: "minimarket", name: "Indomaret Prawirotaman", distanceMeters: 250 },
+            { category: "makan", name: "Angkringan & Kopi Prawirotaman", distanceMeters: 300 },
+            { category: "belanja", name: "Pasar Prawirotaman", distanceMeters: 500 },
+            { category: "kampus", name: "Kampus UAD Umbulharjo", distanceMeters: 900 },
+            { category: "rumah_sakit", name: "RSUD Kota Yogyakarta (Wirosaban)", distanceMeters: 1300 },
+            { category: "ibadah", name: "Masjid Jogokariyan", distanceMeters: 1600 },
+          ],
+        },
+      ];
+
+      let propertiesFilled = 0;
+      let placesSeeded = 0;
+      for (const plan of plans) {
+        const propRows = await db
+          .select()
+          .from(schema.properties)
+          .where(eq(schema.properties.title, plan.title));
+        const prop = propRows.find((p) => p.ownerId === owner.id);
+        if (!prop) continue;
+        const existing = await db
+          .select()
+          .from(schema.propertyNearbyPlaces)
+          .where(eq(schema.propertyNearbyPlaces.propertyId, prop.id));
+        // Sudah ada isian (manual dari admin/pemilik) — jangan ditimpa.
+        if (existing.length > 0) continue;
+        const stmts: BatchItem<"sqlite">[] = plan.places.map((np, i) =>
+          db.insert(schema.propertyNearbyPlaces).values({
+            propertyId: prop.id,
+            category: np.category,
+            name: np.name,
+            distanceMeters: np.distanceMeters,
+            sortOrder: i + 1,
+          }),
+        );
+        const [first, ...rest] = stmts;
+        if (first) await db.batch([first, ...rest]);
+        propertiesFilled += 1;
+        placesSeeded += plan.places.length;
+      }
+
+      await db
+        .insert(schema.settings)
+        .values({ key: "tempat_terdekat_contoh_ditanam", value: "1" });
+      await audit(
+        db,
+        null,
+        "tempat_terdekat_contoh_tanam",
+        `${placesSeeded} tempat terdekat contoh ditanam untuk ${propertiesFilled} listing kos contoh atas permintaan Danny`,
+      );
+      ctx.invalidateQueries();
+      return { propertiesFilled, placesSeeded, skipped: false };
     },
   }),
 

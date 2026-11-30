@@ -9,11 +9,19 @@ import {
   CookingPot,
   DoorClosed,
   GlassWater,
+  GraduationCap,
+  HeartPulse,
   LampDesk,
+  Landmark,
+  MapPin,
   MoonStar,
   Refrigerator,
   ShieldCheck,
   ShowerHead,
+  ShoppingBag,
+  Store,
+  TrainFront,
+  UtensilsCrossed,
   WashingMachine,
   Wifi,
   type LucideIcon,
@@ -155,6 +163,63 @@ export const FASILITAS_ICONS: Record<string, LucideIcon> = {
   "Penjaga kos": ShieldCheck,
   "Bebas jam malam": MoonStar,
 };
+
+// Kategori tempat terdekat (diisi manual pemilik/admin saat posting kos).
+// Kunci kategori sama dengan enum kolom property_nearby_places.category.
+export const NEARBY_CATEGORIES = [
+  { key: "makan", label: "Tempat makan", icon: UtensilsCrossed },
+  { key: "minimarket", label: "Minimarket", icon: Store },
+  { key: "ibadah", label: "Tempat ibadah", icon: Landmark },
+  { key: "kampus", label: "Kampus", icon: GraduationCap },
+  { key: "rumah_sakit", label: "Rumah sakit", icon: HeartPulse },
+  { key: "belanja", label: "Pusat perbelanjaan", icon: ShoppingBag },
+  { key: "transportasi", label: "Stasiun/terminal", icon: TrainFront },
+  { key: "lainnya", label: "Lainnya", icon: MapPin },
+] as const;
+
+export type NearbyCategoryKey = (typeof NEARBY_CATEGORIES)[number]["key"];
+
+export function nearbyCategory(key: string): { label: string; icon: LucideIcon } {
+  const found = NEARBY_CATEGORIES.find((c) => c.key === key);
+  return found ?? { label: "Lainnya", icon: MapPin };
+}
+
+// Jarak tempat terdekat: meter bila dekat ("350 m"), kilometer bila jauh
+// ("1,2 km") — angka disimpan dalam meter.
+export function formatJarak(meters: number): string {
+  if (meters < 1000) return `${meters} m`;
+  const km = meters / 1000;
+  return `${km.toLocaleString("id-ID", { maximumFractionDigits: 1 })} km`;
+}
+
+// Kelompok fasilitas untuk halaman detail kos (pola halaman detail
+// marketplace kos): kamar, kamar mandi, umum, parkir, dan peraturan.
+// Fasilitas di luar pemetaan masuk kelompok "Umum".
+export const FASILITAS_GROUPS: { title: string; facilities: string[] }[] = [
+  { title: "Fasilitas kamar", facilities: ["AC", "Kasur", "Lemari", "Meja belajar"] },
+  { title: "Fasilitas kamar mandi", facilities: ["Kamar mandi dalam", "Kamar mandi luar"] },
+  {
+    title: "Fasilitas umum",
+    facilities: ["Wi-Fi", "Dapur bersama", "Kulkas bersama", "Dispenser", "Laundry", "CCTV", "Penjaga kos"],
+  },
+  { title: "Fasilitas parkir", facilities: ["Parkir motor", "Parkir mobil"] },
+  { title: "Peraturan kos", facilities: ["Bebas jam malam"] },
+];
+
+export function groupFacilities(facilities: string[]): { title: string; items: string[] }[] {
+  const known = new Set(FASILITAS_GROUPS.flatMap((g) => g.facilities));
+  const groups = FASILITAS_GROUPS.map((g) => ({
+    title: g.title,
+    items: facilities.filter((f) => g.facilities.includes(f)),
+  })).filter((g) => g.items.length > 0);
+  const extra = facilities.filter((f) => !known.has(f));
+  if (extra.length > 0) {
+    const umum = groups.find((g) => g.title === "Fasilitas umum");
+    if (umum) umum.items.push(...extra);
+    else groups.push({ title: "Fasilitas umum", items: extra });
+  }
+  return groups;
+}
 
 export const PROPERTY_TYPE_LABEL: Record<string, string> = {
   kos: "Kos",
