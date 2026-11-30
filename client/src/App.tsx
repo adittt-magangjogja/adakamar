@@ -164,6 +164,13 @@ export function App() {
         {/* Bilah utilitas atas: kembali, chat, notifikasi (tanpa nama aplikasi — shell sudah menampilkannya) */}
         <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
           <div className="mx-auto flex max-w-3xl items-center gap-2 px-4 py-2">
+            {boot.data?.branding.logoUrl && (
+              <img
+                src={boot.data.branding.logoUrl}
+                alt="Logo adakamar.id"
+                className="h-8 w-auto max-w-28 shrink-0 object-contain"
+              />
+            )}
             {stack.length > 1 ? (
               <button
                 type="button"

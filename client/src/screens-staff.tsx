@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 Bar,
@@ -1427,6 +1427,7 @@ function CouponsTab() {
   const delMut = useMutation({
     mutationFn: async (id: number) => await api.deleteCoupon({ sessionToken: token!, id }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["admin-coupons"] }),
+    onError: (e) => setError(e instanceof Error ? e.message : "Gagal menghapus voucher."),
   });
   const toggleMut = useMutation({
     mutationFn: async (c: { id: number; code: string; discountPercent: number; active: boolean }) =>
@@ -1463,13 +1464,23 @@ function CouponsTab() {
           <li key={c.id} className="flex items-center justify-between rounded-2xl bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]">
             <span className="text-sm font-bold text-[var(--text)]">
               {c.code} <span className="text-[var(--accent)]">−{c.discountPercent}%</span>{" "}
-              <span className="text-xs text-[var(--dim)]">{c.active ? "aktif" : "nonaktif"}</span>
+              <span className="text-xs text-[var(--dim)]">
+                {c.active ? "aktif" : "nonaktif"}
+                {c.usedCount > 0 ? ` · sudah dipakai ${c.usedCount}×` : ""}
+              </span>
             </span>
             <span className="flex gap-2">
               <button type="button" onClick={() => toggleMut.mutate(c)} className="min-h-9 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--text)]">
                 {c.active ? "Nonaktifkan" : "Aktifkan"}
               </button>
-              <button type="button" onClick={() => delMut.mutate(c.id)} aria-label={`Hapus voucher ${c.code}`} className="min-h-9 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--danger)]">
+              <button
+                type="button"
+                onClick={() => delMut.mutate(c.id)}
+                disabled={c.usedCount > 0}
+                title={c.usedCount > 0 ? "Kupon sudah pernah dipakai, tidak bisa dihapus" : undefined}
+                aria-label={c.usedCount > 0 ? `Voucher ${c.code} sudah pernah dipakai, tidak bisa dihapus` : `Hapus voucher ${c.code}`}
+                className="min-h-9 rounded-lg bg-[var(--surface-2)] px-3 text-xs font-bold text-[var(--danger)] disabled:opacity-40"
+              >
                 Hapus
               </button>
             </span>
@@ -2142,6 +2153,101 @@ const SETTING_LABELS: Record<string, string> = {
   maks_foto_barang: "Maks. foto per barang",
 };
 
+// Logo aplikasi + QRIS resmi pembayaran: diunggah Superadmin lewat
+// uploadImage yang sama seperti foto lain; tampil di header & halaman
+// masuk (logo) dan di halaman pembayaran promo/slot (QRIS + nama pemilik
+// rekening). Kosong = belum diatur, alur pembayaran manual tetap berjalan.
+function BrandingSection() {
+  const { token } = useApp();
+  const queryClient = useQueryClient();
+  const branding = useQuery({
+    queryKey: ["branding-settings", token],
+    queryFn: () => api.getBrandingSettings({ sessionToken: token! }),
+    enabled: token != null,
+  });
+  const [logoKeys, setLogoKeys] = useState<string[]>([]);
+  const [logoUrls, setLogoUrls] = useState<(string | null)[]>([]);
+  const [qrisKeys, setQrisKeys] = useState<string[]>([]);
+  const [qrisUrls, setQrisUrls] = useState<(string | null)[]>([]);
+  const [qrisName, setQrisName] = useState("");
+  const [seeded, setSeeded] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const data = branding.data;
+  useEffect(() => {
+    if (data && !seeded) {
+      setLogoKeys(data.logoBlobKey ? [data.logoBlobKey] : []);
+      setLogoUrls(data.logoUrl ? [data.logoUrl] : []);
+      setQrisKeys(data.qrisBlobKey ? [data.qrisBlobKey] : []);
+      setQrisUrls(data.qrisUrl ? [data.qrisUrl] : []);
+      setQrisName(data.qrisAccountName);
+      setSeeded(true);
+    }
+  }, [data, seeded]);
+
+  const saveMut = useMutation({
+    mutationFn: async () =>
+      await api.updateBranding({
+        sessionToken: token!,
+        logoBlobKey: logoKeys[0] ?? "",
+        qrisBlobKey: qrisKeys[0] ?? "",
+        qrisAccountName: qrisName.trim(),
+      }),
+    onSuccess: () => {
+      setMsg("Logo & QRIS tersimpan.");
+      void queryClient.invalidateQueries({ queryKey: ["branding-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+    },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Gagal menyimpan logo & QRIS."),
+  });
+
+  return (
+    <form
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        setMsg(null);
+        saveMut.mutate();
+      }}
+      className="mt-4 space-y-3 rounded-3xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]"
+    >
+      <SectionTitle>Logo aplikasi & QRIS pembayaran</SectionTitle>
+      <p className="-mt-2 text-xs text-[var(--dim)]">
+        Logo tampil di bagian atas aplikasi dan halaman masuk. Gambar QRIS beserta nama pemilik
+        rekening tampil di halaman pembayaran promo dan slot posting. Hapus gambar lalu simpan
+        untuk mengosongkannya lagi — tanpa QRIS, pembayaran tetap berjalan manual (transfer +
+        unggah bukti + verifikasi Superadmin).
+      </p>
+      <PhotoUploader
+        label="Logo aplikasi"
+        max={1}
+        keys={logoKeys}
+        urls={logoUrls}
+        onChange={(k, u) => { setLogoKeys(k); setLogoUrls(u); }}
+      />
+      <PhotoUploader
+        label="Gambar QRIS resmi"
+        max={1}
+        keys={qrisKeys}
+        urls={qrisUrls}
+        onChange={(k, u) => { setQrisKeys(k); setQrisUrls(u); }}
+      />
+      <div>
+        <label htmlFor="branding-qris-name" className={labelCls}>Nama pemilik rekening / QRIS</label>
+        <input
+          id="branding-qris-name"
+          {...FIELDS.updateBranding.qrisAccountName}
+          value={qrisName}
+          onChange={(e) => setQrisName(e.target.value)}
+          placeholder="cth. PT Ada Kamar Indonesia"
+          className={inputCls}
+        />
+      </div>
+      {msg && <p className="text-xs font-bold text-[var(--dim)]">{msg}</p>}
+      <PrimaryButton type="submit" disabled={saveMut.isPending || !seeded}>Simpan logo & QRIS</PrimaryButton>
+    </form>
+  );
+}
+
 export function SuperScreen() {
   const { token, me, boot, go } = useApp();
   const queryClient = useQueryClient();
@@ -2249,6 +2355,8 @@ export function SuperScreen() {
       )}
 
       <KeuanganSection />
+
+      <BrandingSection />
 
       <form
         onSubmit={(e: FormEvent) => {

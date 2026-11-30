@@ -360,6 +360,60 @@ async function getSettings(db: Db): Promise<Record<string, number>> {
   return out;
 }
 
+// ------------------------------------------------- logo aplikasi & QRIS resmi
+// Logo aplikasi dan gambar QRIS resmi pembayaran disimpan sebagai baris
+// STRING di tabel settings (kunci di luar SETTING_DEFAULTS yang khusus
+// angka, jadi tidak bocor ke `settings` numerik bootstrap). Nilai kosong
+// ("") berarti belum diatur: logo tidak tampil, dan halaman pembayaran
+// berjalan manual seperti sebelumnya (transfer + bukti + verifikasi
+// Superadmin). Kunci blob menunjuk berkas hasil aksi uploadImage.
+
+const BRANDING_KEYS = {
+  logo: "logo_blob_key",
+  qris: "qris_blob_key",
+  qrisName: "qris_nama_pemilik",
+} as const;
+
+type Branding = {
+  logoBlobKey: string;
+  qrisBlobKey: string;
+  qrisAccountName: string;
+};
+
+async function getBranding(db: Db): Promise<Branding> {
+  const rows = await db
+    .select()
+    .from(schema.settings)
+    .where(
+      inArray(schema.settings.key, [
+        BRANDING_KEYS.logo,
+        BRANDING_KEYS.qris,
+        BRANDING_KEYS.qrisName,
+      ]),
+    );
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    logoBlobKey: map.get(BRANDING_KEYS.logo) ?? "",
+    qrisBlobKey: map.get(BRANDING_KEYS.qris) ?? "",
+    qrisAccountName: map.get(BRANDING_KEYS.qrisName) ?? "",
+  };
+}
+
+async function setSettingString(db: Db, key: string, value: string): Promise<void> {
+  const existing = await db
+    .select()
+    .from(schema.settings)
+    .where(eq(schema.settings.key, key));
+  if (existing.length > 0) {
+    await db
+      .update(schema.settings)
+      .set({ value })
+      .where(eq(schema.settings.key, key));
+  } else {
+    await db.insert(schema.settings).values({ key, value });
+  }
+}
+
 // ------------------------------------------------------------ utilitas
 
 function slugify(text: string): string {
@@ -625,6 +679,13 @@ const authActions = {
       ),
       itemCategories: z.array(z.object({ id: z.number(), name: z.string() })),
       settings: z.record(z.string(), z.number()),
+      // Logo aplikasi + QRIS resmi (diatur Superadmin): URL null bila
+      // belum diunggah; nama pemilik rekening kosong bila belum diisi.
+      branding: z.object({
+        logoUrl: z.string().nullable(),
+        qrisUrl: z.string().nullable(),
+        qrisAccountName: z.string(),
+      }),
       unreadNotifications: z.number(),
     }),
     async handler(ctx, args) {
@@ -657,14 +718,19 @@ const authActions = {
           );
         }
       }
-      const [cityRows, districtRows, keywordRows, categoryRows, settings] =
+      const [cityRows, districtRows, keywordRows, categoryRows, settings, branding] =
         await Promise.all([
           db.select().from(schema.cities).orderBy(asc(schema.cities.name)),
           db.select().from(schema.districts).orderBy(asc(schema.districts.name)),
           db.select().from(schema.placeKeywords).orderBy(asc(schema.placeKeywords.keyword)),
           db.select().from(schema.itemCategories).orderBy(asc(schema.itemCategories.sortOrder)),
           getSettings(db),
+          getBranding(db),
         ]);
+      const [logoUrls, qrisUrls] = await Promise.all([
+        branding.logoBlobKey ? photoUrls(ctx, [branding.logoBlobKey]) : Promise.resolve([] as (string | null)[]),
+        branding.qrisBlobKey ? photoUrls(ctx, [branding.qrisBlobKey]) : Promise.resolve([] as (string | null)[]),
+      ]);
       let unread = 0;
       if (me) {
         const rows = await db
@@ -693,6 +759,11 @@ const authActions = {
         })),
         itemCategories: categoryRows.map((c) => ({ id: c.id, name: c.name })),
         settings,
+        branding: {
+          logoUrl: logoUrls[0] ?? null,
+          qrisUrl: qrisUrls[0] ?? null,
+          qrisAccountName: branding.qrisAccountName,
+        },
         unreadNotifications: unread,
       };
     },
@@ -1997,6 +2068,21 @@ const interactionActions = {
           .where(eq(schema.favorites.id, existing[0]!.id));
         ctx.invalidateQueries();
         return { favorited: false };
+      }
+      // Validasi target benar-benar ada — tanpa ini, favorit untuk id
+      // karangan tersimpan sebagai baris yatim yang tidak pernah tampil.
+      if (args.targetType === "kos") {
+        const rows = await db
+          .select({ id: schema.properties.id })
+          .from(schema.properties)
+          .where(eq(schema.properties.id, args.targetId));
+        if (rows.length === 0) throw new Error("Listing tidak ditemukan.");
+      } else {
+        const rows = await db
+          .select({ id: schema.items.id })
+          .from(schema.items)
+          .where(eq(schema.items.id, args.targetId));
+        if (rows.length === 0) throw new Error("Listing tidak ditemukan.");
       }
       await db.insert(schema.favorites).values({
         userId: me.id,
@@ -5204,18 +5290,36 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
-      if (args.id != null) {
-        await db.update(schema.cities).set({ name: args.name }).where(eq(schema.cities.id, args.id));
-        await audit(db, me.id, "kota_ubah", args.name);
+      // Cek duplikat dulu (tanpa membedakan huruf besar/kecil) supaya
+      // penolakan berbunyi ramah, bukan pesan SQL mentah dari constraint
+      // unik nama kota.
+      const allCities = await db
+        .select({ id: schema.cities.id, name: schema.cities.name })
+        .from(schema.cities);
+      const clash = allCities.find(
+        (c) =>
+          c.name.trim().toLowerCase() === args.name.trim().toLowerCase() &&
+          c.id !== args.id,
+      );
+      if (clash) throw new Error("Kota dengan nama itu sudah ada.");
+      try {
+        if (args.id != null) {
+          await db.update(schema.cities).set({ name: args.name }).where(eq(schema.cities.id, args.id));
+          await audit(db, me.id, "kota_ubah", args.name);
+          ctx.invalidateQueries();
+          return { id: args.id };
+        }
+        const inserted = await db.insert(schema.cities).values({ name: args.name }).returning({ id: schema.cities.id });
+        const row = inserted[0];
+        if (!row) throw new Error("Gagal menyimpan kota.");
+        await audit(db, me.id, "kota_tambah", args.name);
         ctx.invalidateQueries();
-        return { id: args.id };
+        return { id: row.id };
+      } catch (e) {
+        // Jaring pengaman balapan dua permintaan bersamaan.
+        if (isUniqueViolation(e)) throw new Error("Kota dengan nama itu sudah ada.");
+        throw e;
       }
-      const inserted = await db.insert(schema.cities).values({ name: args.name }).returning({ id: schema.cities.id });
-      const row = inserted[0];
-      if (!row) throw new Error("Gagal menyimpan kota.");
-      await audit(db, me.id, "kota_tambah", args.name);
-      ctx.invalidateQueries();
-      return { id: row.id };
     },
   }),
 
@@ -5473,24 +5577,40 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
-      if (args.id != null) {
-        await db
-          .update(schema.coupons)
-          .set({ code: args.code.toUpperCase(), discountPercent: args.discountPercent, active: args.active })
-          .where(eq(schema.coupons.id, args.id));
-        await audit(db, me.id, "voucher_ubah", args.code);
+      // Cek kode duplikat dulu supaya penolakannya ramah, bukan pesan SQL
+      // mentah dari constraint unik kode voucher.
+      const code = args.code.toUpperCase();
+      const allCoupons = await db
+        .select({ id: schema.coupons.id, code: schema.coupons.code })
+        .from(schema.coupons);
+      const clash = allCoupons.find(
+        (c) => c.code.toUpperCase() === code && c.id !== args.id,
+      );
+      if (clash) throw new Error("Kode voucher itu sudah dipakai voucher lain.");
+      try {
+        if (args.id != null) {
+          await db
+            .update(schema.coupons)
+            .set({ code, discountPercent: args.discountPercent, active: args.active })
+            .where(eq(schema.coupons.id, args.id));
+          await audit(db, me.id, "voucher_ubah", args.code);
+          ctx.invalidateQueries();
+          return { id: args.id };
+        }
+        const inserted = await db
+          .insert(schema.coupons)
+          .values({ code, discountPercent: args.discountPercent, active: args.active })
+          .returning({ id: schema.coupons.id });
+        const row = inserted[0];
+        if (!row) throw new Error("Gagal menyimpan voucher.");
+        await audit(db, me.id, "voucher_tambah", args.code);
         ctx.invalidateQueries();
-        return { id: args.id };
+        return { id: row.id };
+      } catch (e) {
+        // Jaring pengaman balapan dua permintaan bersamaan.
+        if (isUniqueViolation(e)) throw new Error("Kode voucher itu sudah dipakai voucher lain.");
+        throw e;
       }
-      const inserted = await db
-        .insert(schema.coupons)
-        .values({ code: args.code.toUpperCase(), discountPercent: args.discountPercent, active: args.active })
-        .returning({ id: schema.coupons.id });
-      const row = inserted[0];
-      if (!row) throw new Error("Gagal menyimpan voucher.");
-      await audit(db, me.id, "voucher_tambah", args.code);
-      ctx.invalidateQueries();
-      return { id: row.id };
     },
   }),
 
@@ -5504,6 +5624,10 @@ const staffActions = {
           code: z.string(),
           discountPercent: z.number(),
           active: z.boolean(),
+          // Jumlah pemakaian tercatat di coupon_redemptions; kupon yang
+          // sudah pernah dipakai tidak bisa dihapus (UI menonaktifkan
+          // tombol hapusnya).
+          usedCount: z.number(),
         }),
       ),
     }),
@@ -5512,12 +5636,20 @@ const staffActions = {
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
       const rows = await db.select().from(schema.coupons).orderBy(desc(schema.coupons.id));
+      const redemptions = await db
+        .select({ couponId: schema.couponRedemptions.couponId })
+        .from(schema.couponRedemptions);
+      const counts = new Map<number, number>();
+      for (const r of redemptions) {
+        counts.set(r.couponId, (counts.get(r.couponId) ?? 0) + 1);
+      }
       return {
         coupons: rows.map((c) => ({
           id: c.id,
           code: c.code,
           discountPercent: c.discountPercent,
           active: c.active,
+          usedCount: counts.get(c.id) ?? 0,
         })),
       };
     },
@@ -5534,6 +5666,18 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
+      // Kupon yang sudah pernah dipakai tercatat di coupon_redemptions
+      // (foreign key) — penghapusannya memang harus ditolak, tetapi
+      // dengan pesan ramah, bukan pesan SQL mentah.
+      const used = await db
+        .select({ id: schema.couponRedemptions.id })
+        .from(schema.couponRedemptions)
+        .where(eq(schema.couponRedemptions.couponId, args.id));
+      if (used.length > 0) {
+        throw new Error(
+          "Kupon sudah pernah dipakai, tidak bisa dihapus. Nonaktifkan saja kuponnya bila tidak ingin dipakai lagi.",
+        );
+      }
       await db.delete(schema.coupons).where(eq(schema.coupons.id, args.id));
       await audit(db, me.id, "voucher_hapus", `#${args.id}`);
       ctx.invalidateQueries();
@@ -6106,6 +6250,88 @@ const staffActions = {
         }
       }
       await audit(db, me.id, "pengaturan_ubah", entries.map(([k, v]) => `${k}=${v}`).join(", "));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getBrandingSettings: defineAction({
+    description:
+      "Superadmin membaca pengaturan logo aplikasi dan QRIS pembayaran resmi saat ini: kunci blob, URL pratinjau, dan nama pemilik rekening.",
+    request: z.object({ sessionToken: z.string().max(200) }),
+    response: z.object({
+      logoBlobKey: z.string(),
+      logoUrl: z.string().nullable(),
+      qrisBlobKey: z.string(),
+      qrisUrl: z.string().nullable(),
+      qrisAccountName: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
+      const b = await getBranding(db);
+      const [logoUrls, qrisUrls] = await Promise.all([
+        b.logoBlobKey ? photoUrls(ctx, [b.logoBlobKey]) : Promise.resolve([] as (string | null)[]),
+        b.qrisBlobKey ? photoUrls(ctx, [b.qrisBlobKey]) : Promise.resolve([] as (string | null)[]),
+      ]);
+      return {
+        logoBlobKey: b.logoBlobKey,
+        logoUrl: logoUrls[0] ?? null,
+        qrisBlobKey: b.qrisBlobKey,
+        qrisUrl: qrisUrls[0] ?? null,
+        qrisAccountName: b.qrisAccountName,
+      };
+    },
+  }),
+
+  updateBranding: defineAction({
+    description:
+      "Superadmin mengatur logo aplikasi dan QRIS pembayaran resmi: kunci blob dari uploadImage (string kosong = gambar dihapus) plus nama pemilik rekening yang tampil di halaman pembayaran promo/slot.",
+    request: z.object({
+      sessionToken: z.string().max(200),
+      logoBlobKey: z.string().trim().max(300),
+      qrisBlobKey: z.string().trim().max(300),
+      qrisAccountName: z.string().trim().max(120),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
+      // Kunci blob harus benar-benar ada di penyimpanan (berasal dari
+      // uploadImage) — jangan simpan kunci karangan yang tidak bisa tampil.
+      for (const [label, key] of [
+        ["Logo", args.logoBlobKey],
+        ["QRIS", args.qrisBlobKey],
+      ] as const) {
+        if (key) {
+          const meta = await ctx.blobs.head(key);
+          if (!meta) {
+            throw new Error(`Berkas ${label} tidak ditemukan. Unggah ulang gambarnya.`);
+          }
+        }
+      }
+      const prev = await getBranding(db);
+      await setSettingString(db, BRANDING_KEYS.logo, args.logoBlobKey);
+      await setSettingString(db, BRANDING_KEYS.qris, args.qrisBlobKey);
+      await setSettingString(db, BRANDING_KEYS.qrisName, args.qrisAccountName);
+      // Blob lama yang sudah diganti/dihapus dibersihkan agar tidak menumpuk.
+      for (const oldKey of [prev.logoBlobKey, prev.qrisBlobKey]) {
+        if (oldKey && oldKey !== args.logoBlobKey && oldKey !== args.qrisBlobKey) {
+          try {
+            await ctx.blobs.delete(oldKey);
+          } catch {
+            // Pembersihan blob lama bersifat best-effort.
+          }
+        }
+      }
+      await audit(
+        db,
+        me.id,
+        "branding_ubah",
+        `logo=${args.logoBlobKey ? "ada" : "kosong"}, qris=${args.qrisBlobKey ? "ada" : "kosong"}, nama_pemilik=${args.qrisAccountName || "-"}`,
+      );
       ctx.invalidateQueries();
       return { ok: true };
     },

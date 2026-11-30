@@ -911,6 +911,32 @@ interface PackageOption {
   price: number;
 }
 
+// QRIS resmi (diatur Superadmin di Pengaturan): tampil di halaman
+// pembayaran promo/slot hanya bila gambarnya sudah diunggah. Bila belum,
+// komponen ini tidak merender apa pun dan pembayaran berjalan manual
+// (transfer + bukti + verifikasi Superadmin) seperti sebelumnya.
+function QrisPaymentInfo() {
+  const { boot } = useApp();
+  const qrisUrl = boot?.branding.qrisUrl;
+  if (!qrisUrl) return null;
+  const name = boot?.branding.qrisAccountName ?? "";
+  return (
+    <div className="mt-4 rounded-3xl bg-[var(--surface)] p-4 text-center ring-1 ring-[var(--border)]">
+      <p className="text-sm font-extrabold text-[var(--text)]">Bayar dengan QRIS resmi adakamar.id</p>
+      <img
+        src={qrisUrl}
+        alt="Kode QRIS resmi adakamar.id"
+        className="mx-auto mt-3 w-full max-w-56 rounded-2xl ring-1 ring-[var(--border)]"
+      />
+      {name && <p className="mt-2 text-sm font-bold text-[var(--text)]">a.n. {name}</p>}
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        Pindai kode di atas dengan aplikasi pembayaran Anda, lalu unggah buktinya — pembayaran
+        diverifikasi Superadmin.
+      </p>
+    </div>
+  );
+}
+
 export function BuyPromoScreen({
   targetType,
   targetId,
@@ -998,6 +1024,8 @@ export function BuyPromoScreen({
         terverifikasi. Pembelian juga bisa dilakukan lewat WhatsApp: admin yang mengaktifkan untuk Anda.
       </p>
       )}
+
+      {targetType !== "jasa" && <QrisPaymentInfo />}
 
       {targetType === "jasa" ? null : result ? (
         <div className="mt-4 rounded-3xl bg-[#e5f7ec] p-4">
@@ -1176,6 +1204,7 @@ export function BuySlotScreen() {
         transfer/QRIS ke rekening resmi adakamar.id, lalu diverifikasi Superadmin — slot aktif setelah
         terverifikasi dan terpakai otomatis pada posting barang berikutnya.
       </p>
+      <QrisPaymentInfo />
       {posting && (
         <p className="mt-3 rounded-2xl bg-[var(--surface-2)] p-3 text-xs leading-relaxed text-[var(--dim)]">
           Kuota Anda saat ini: {posting.usedCount} dari {posting.freeLimit} posting gratis terpakai ·{" "}
