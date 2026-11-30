@@ -10,30 +10,84 @@ z,
 type ActionsModule,
 type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { WILAYAH_INDONESIA } from "./wilayah-indonesia";
+import { privileged } from "@space/privileged";
 
 type Db = ReturnType<Ctx["db"]>;
 
 // ------------------------------------------------------------ kata sandi
+// Hash/verifikasi Argon2id berjalan di fungsi privileged (Bun.password di
+// server/src/privileged.ts) karena kode aksi tidak boleh menyentuh global
+// Bun; format hash-nya identik dengan versi repo ("$argon2id$...").
 
-async function hashPassword(plain: string): Promise<string> {
-  // Argon2id via Bun: salt acak per kata sandi dan sengaja lambat, sehingga
-  // bocornya database tidak lagi membuat semua kata sandi mudah ditebak.
-  return Bun.password.hash(plain, { algorithm: "argon2id" });
+async function hashPassword(ctx: Ctx, plain: string): Promise<string> {
+  const { hash } = await ctx.executePrivileged(privileged.hashPasswordArgon2, {
+    plain,
+  });
+  return hash;
 }
 
-async function passwordMatches(stored: string, given: string): Promise<boolean> {
-  // Tidak ada lagi fallback plaintext: hash lama berformat SHA-256
-  // ("sha256:...") maupun plaintext tidak akan lolos verifikasi, jadi akun
-  // lama harus mengatur ulang kata sandinya.
-  try {
-    return await Bun.password.verify(given, stored);
-  } catch {
-    return false;
+async function legacySha256(plain: string): Promise<string> {
+  // Skema hash LAMA aplikasi sebelum penggabungan (SHA-256 dengan garam
+  // tetap "adakamar-v1:"). Hanya dipakai untuk memverifikasi kata sandi
+  // akun yang dibuat sebelum migrasi ke Argon2id — tidak pernah dipakai
+  // untuk menyimpan kata sandi baru.
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`adakamar-v1:${plain}`),
+  );
+  const hex = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `sha256:${hex}`;
+}
+
+function isLegacyHash(stored: string): boolean {
+  // Hash Argon2id dari Bun diawali "$argon2". Apa pun selain itu adalah
+  // format lama: "sha256:..." atau plaintext warisan paling awal.
+  return !stored.startsWith("$argon2");
+}
+
+async function passwordMatches(
+  ctx: Ctx,
+  stored: string,
+  given: string,
+): Promise<boolean> {
+  if (stored.startsWith("$argon2")) {
+    const { ok } = await ctx.executePrivileged(
+      privileged.verifyPasswordArgon2,
+      { plain: given, stored },
+    );
+    return ok;
   }
+  // Jalur migrasi transparan: akun lama diverifikasi dengan skema lamanya
+  // (SHA-256 atau plaintext warisan), lalu hash-nya langsung diganti
+  // Argon2id oleh pemanggil (login) setelah verifikasi berhasil — lihat
+  // upgradeLegacyHash. Akun lama TIDAK perlu reset kata sandi.
+  if (stored.startsWith("sha256:")) {
+    return (await legacySha256(given)) === stored;
+  }
+  return stored === given;
+}
+
+async function upgradeLegacyHash(
+  ctx: Ctx,
+  db: Db,
+  userId: number,
+  stored: string,
+  plain: string,
+): Promise<void> {
+  // Dipanggil setelah login berhasil: bila hash tersimpan masih format
+  // lama, simpan ulang kata sandi yang barusan terbukti benar sebagai
+  // Argon2id. Setelah ini akun tersebut sepenuhnya memakai skema baru.
+  if (!isLegacyHash(stored)) return;
+  await db
+    .update(schema.users)
+    .set({ passwordHash: await hashPassword(ctx, plain) })
+    .where(eq(schema.users.id, userId));
 }
 
 // ------------------------------------------------------------ sesi & peran
@@ -163,9 +217,21 @@ const UPLOAD_MAX_PER_DAY = 20;
 const UPLOAD_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 function isUniqueViolation(e: unknown): boolean {
-  return (
-    e instanceof Error && e.message.includes("UNIQUE constraint failed")
-  );
+  // Di runtime artifact (libsql), pesan SQLite asli ada di rantai `cause`
+  // error Drizzle ("Failed query: ..."), bukan di message terluar seperti
+  // di bun:sqlite — jadi periksa seluruh rantai dan kode constraint-nya.
+  let cur: unknown = e;
+  for (let i = 0; i < 5 && cur instanceof Error; i++) {
+    if (
+      cur.message.includes("UNIQUE constraint failed") ||
+      cur.message.includes("SQLITE_CONSTRAINT_UNIQUE") ||
+      cur.message.includes("SQLITE_CONSTRAINT_PRIMARYKEY")
+    ) {
+      return true;
+    }
+    cur = cur.cause;
+  }
+  return false;
 }
 
 async function checkRateLimit(
@@ -188,8 +254,22 @@ async function checkRateLimit(
 
 // Mencatat satu percobaan untuk kunci rate limit. Jendela yang sudah
 // kedaluwarsa direset; balapan insert (dua percobaan bersamaan) ditangani
-// lewat constraint unik pada kunci.
+// lewat constraint unik pada kunci. Kegagalan pencatatan TIDAK PERNAH
+// menggagalkan tindakan utamanya (login/daftar/unggah): error apa pun di
+// sini ditelan agar pesan error tindakan utama yang sampai ke pengguna.
 async function recordAttempt(
+  db: Db,
+  key: string,
+  windowMs: number,
+): Promise<void> {
+  try {
+    await recordAttemptInner(db, key, windowMs);
+  } catch {
+    // Sengaja ditelan — lihat komentar di atas.
+  }
+}
+
+async function recordAttemptInner(
   db: Db,
   key: string,
   windowMs: number,
@@ -278,6 +358,60 @@ async function getSettings(db: Db): Promise<Record<string, number>> {
     if (Number.isFinite(n)) out[row.key] = n;
   }
   return out;
+}
+
+// ------------------------------------------------- logo aplikasi & QRIS resmi
+// Logo aplikasi dan gambar QRIS resmi pembayaran disimpan sebagai baris
+// STRING di tabel settings (kunci di luar SETTING_DEFAULTS yang khusus
+// angka, jadi tidak bocor ke `settings` numerik bootstrap). Nilai kosong
+// ("") berarti belum diatur: logo tidak tampil, dan halaman pembayaran
+// berjalan manual seperti sebelumnya (transfer + bukti + verifikasi
+// Superadmin). Kunci blob menunjuk berkas hasil aksi uploadImage.
+
+const BRANDING_KEYS = {
+  logo: "logo_blob_key",
+  qris: "qris_blob_key",
+  qrisName: "qris_nama_pemilik",
+} as const;
+
+type Branding = {
+  logoBlobKey: string;
+  qrisBlobKey: string;
+  qrisAccountName: string;
+};
+
+async function getBranding(db: Db): Promise<Branding> {
+  const rows = await db
+    .select()
+    .from(schema.settings)
+    .where(
+      inArray(schema.settings.key, [
+        BRANDING_KEYS.logo,
+        BRANDING_KEYS.qris,
+        BRANDING_KEYS.qrisName,
+      ]),
+    );
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  return {
+    logoBlobKey: map.get(BRANDING_KEYS.logo) ?? "",
+    qrisBlobKey: map.get(BRANDING_KEYS.qris) ?? "",
+    qrisAccountName: map.get(BRANDING_KEYS.qrisName) ?? "",
+  };
+}
+
+async function setSettingString(db: Db, key: string, value: string): Promise<void> {
+  const existing = await db
+    .select()
+    .from(schema.settings)
+    .where(eq(schema.settings.key, key));
+  if (existing.length > 0) {
+    await db
+      .update(schema.settings)
+      .set({ value })
+      .where(eq(schema.settings.key, key));
+  } else {
+    await db.insert(schema.settings).values({ key, value });
+  }
 }
 
 // ------------------------------------------------------------ utilitas
@@ -545,6 +679,13 @@ const authActions = {
       ),
       itemCategories: z.array(z.object({ id: z.number(), name: z.string() })),
       settings: z.record(z.string(), z.number()),
+      // Logo aplikasi + QRIS resmi (diatur Superadmin): URL null bila
+      // belum diunggah; nama pemilik rekening kosong bila belum diisi.
+      branding: z.object({
+        logoUrl: z.string().nullable(),
+        qrisUrl: z.string().nullable(),
+        qrisAccountName: z.string(),
+      }),
       unreadNotifications: z.number(),
     }),
     async handler(ctx, args) {
@@ -577,14 +718,19 @@ const authActions = {
           );
         }
       }
-      const [cityRows, districtRows, keywordRows, categoryRows, settings] =
+      const [cityRows, districtRows, keywordRows, categoryRows, settings, branding] =
         await Promise.all([
           db.select().from(schema.cities).orderBy(asc(schema.cities.name)),
           db.select().from(schema.districts).orderBy(asc(schema.districts.name)),
           db.select().from(schema.placeKeywords).orderBy(asc(schema.placeKeywords.keyword)),
           db.select().from(schema.itemCategories).orderBy(asc(schema.itemCategories.sortOrder)),
           getSettings(db),
+          getBranding(db),
         ]);
+      const [logoUrls, qrisUrls] = await Promise.all([
+        branding.logoBlobKey ? photoUrls(ctx, [branding.logoBlobKey]) : Promise.resolve([] as (string | null)[]),
+        branding.qrisBlobKey ? photoUrls(ctx, [branding.qrisBlobKey]) : Promise.resolve([] as (string | null)[]),
+      ]);
       let unread = 0;
       if (me) {
         const rows = await db
@@ -613,12 +759,18 @@ const authActions = {
         })),
         itemCategories: categoryRows.map((c) => ({ id: c.id, name: c.name })),
         settings,
+        branding: {
+          logoUrl: logoUrls[0] ?? null,
+          qrisUrl: qrisUrls[0] ?? null,
+          qrisAccountName: branding.qrisAccountName,
+        },
         unreadNotifications: unread,
       };
     },
   }),
 
   setupSuperadmin: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Membuat akun superadmin pertama saat aplikasi pertama kali dibuka (hanya berhasil bila belum ada superadmin).",
     request: z.object({
@@ -651,7 +803,7 @@ const authActions = {
           name: args.name,
           email: args.email.toLowerCase(),
           phone: args.phone,
-          passwordHash: await hashPassword(args.password),
+          passwordHash: await hashPassword(ctx, args.password),
         })
         .returning({ id: schema.users.id });
       const row = inserted[0];
@@ -688,6 +840,7 @@ const authActions = {
   }),
 
   register: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Mendaftarkan akun Member baru dengan nama, email, nomor HP, dan kata sandi; mengembalikan token sesi.",
     request: z.object({
@@ -716,7 +869,7 @@ const authActions = {
           name: args.name,
           email,
           phone: args.phone,
-          passwordHash: await hashPassword(args.password),
+          passwordHash: await hashPassword(ctx, args.password),
         })
         .returning({ id: schema.users.id });
       const row = inserted[0];
@@ -742,6 +895,7 @@ const authActions = {
   }),
 
   login: defineAction({
+    privileged: [privileged.hashPasswordArgon2, privileged.verifyPasswordArgon2],
     description:
       "Masuk dengan email dan kata sandi; mengembalikan token sesi dan profil pengguna beserta semua perannya.",
     request: z.object({
@@ -759,13 +913,16 @@ const authActions = {
         .from(schema.users)
         .where(eq(schema.users.email, email));
       const user = rows[0];
-      if (!user || !(await passwordMatches(user.passwordHash, args.password))) {
+      if (!user || !(await passwordMatches(ctx, user.passwordHash, args.password))) {
         await recordAttempt(db, rateKey, LOGIN_WINDOW_MS);
         throw new Error("Email atau kata sandi salah.");
       }
       if (user.status !== "aktif") {
         throw new Error("Akun ini sedang nonaktif. Hubungi admin adakamar.id.");
       }
+      // Migrasi transparan: hash lama (SHA-256/plaintext) yang barusan
+      // terbukti cocok langsung disimpan ulang sebagai Argon2id.
+      await upgradeLegacyHash(ctx, db, user.id, user.passwordHash, args.password);
       await clearRateLimit(db, rateKey);
       const token = await createSession(db, user.id);
       const me = await toSessionUser(db, user);
@@ -819,6 +976,7 @@ const authActions = {
   }),
 
   changePassword: defineAction({
+    privileged: [privileged.hashPasswordArgon2, privileged.verifyPasswordArgon2],
     description: "Mengganti kata sandi pengguna yang masuk.",
     request: z.object({
       sessionToken: z.string().max(200),
@@ -834,12 +992,12 @@ const authActions = {
         .from(schema.users)
         .where(eq(schema.users.id, me.id));
       const user = rows[0];
-      if (!user || !(await passwordMatches(user.passwordHash, args.oldPassword))) {
+      if (!user || !(await passwordMatches(ctx, user.passwordHash, args.oldPassword))) {
         throw new Error("Kata sandi lama salah.");
       }
       await db
         .update(schema.users)
-        .set({ passwordHash: await hashPassword(args.newPassword) })
+        .set({ passwordHash: await hashPassword(ctx, args.newPassword) })
         .where(eq(schema.users.id, me.id));
       // Sesi lain milik pengguna dicabut: sesi yang dicuri tetap hidup
       // bila hanya kata sandi yang diganti. Sesi saat ini dipertahankan.
@@ -905,6 +1063,12 @@ const authActions = {
 };
 
 // ------------------------------------------------------------ katalog
+
+const nearbyPlaceShape = z.object({
+  category: z.string(),
+  name: z.string(),
+  distanceMeters: z.number(),
+});
 
 const propertyCardShape = z.object({
   id: z.number(),
@@ -1086,71 +1250,111 @@ const catalogActions = {
         .orderBy(desc(schema.items.id))
         .limit(10);
       const names = await cityDistrictNames(db);
-      const newestItems = [];
-      for (const it of itemRows) {
-        const photos = await db
-          .select()
-          .from(schema.itemPhotos)
-          .where(eq(schema.itemPhotos.itemId, it.id))
-          .orderBy(asc(schema.itemPhotos.sortOrder))
-          .limit(1);
-        const first = photos[0];
-        const urls = first ? await photoUrls(ctx, [first.blobKey]) : [];
-        const promos = await activePromotions(db, "barang", it.id);
-        newestItems.push({
+      // Batch: satu query foto pertama + satu query promosi untuk semua
+      // barang — pola yang sama seperti propertyCards (sebelumnya ~2 query
+      // per barang).
+      const itemIds = itemRows.map((it) => it.id);
+      const [allItemPhotos, itemPromos] = await Promise.all([
+        itemIds.length > 0
+          ? db
+              .select()
+              .from(schema.itemPhotos)
+              .where(inArray(schema.itemPhotos.itemId, itemIds))
+              .orderBy(asc(schema.itemPhotos.sortOrder), asc(schema.itemPhotos.id))
+          : Promise.resolve([]),
+        activePromotionsMany(db, "barang", itemIds),
+      ]);
+      const firstItemPhotoKey = new Map<number, string>();
+      for (const ph of allItemPhotos) {
+        if (!firstItemPhotoKey.has(ph.itemId)) firstItemPhotoKey.set(ph.itemId, ph.blobKey);
+      }
+      const itemFirstKeys = [...firstItemPhotoKey.values()];
+      const itemFirstUrls = await photoUrls(ctx, itemFirstKeys);
+      const itemUrlByKey = new Map(itemFirstKeys.map((k, i) => [k, itemFirstUrls[i] ?? null]));
+      const newestItems = itemRows.map((it) => {
+        const firstKey = firstItemPhotoKey.get(it.id);
+        const promos = itemPromos.get(it.id) ?? {};
+        return {
           id: it.id,
           title: it.title,
           price: it.price,
           condition: it.condition,
           cityName: it.cityId != null ? (names.cities.get(it.cityId) ?? null) : null,
-          photoUrl: urls[0] ?? null,
+          photoUrl: firstKey ? (itemUrlByKey.get(firstKey) ?? null) : null,
           promoted: Object.keys(promos).length > 0,
-        });
-      }
+        };
+      });
       const providerRows = await db
         .select()
         .from(schema.serviceProviders)
         .where(eq(schema.serviceProviders.status, "aktif"))
         .orderBy(desc(schema.serviceProviders.id))
         .limit(10);
-      const providers = [];
-      for (const pv of providerRows) {
-        const photos = await db
-          .select()
-          .from(schema.providerPhotos)
-          .where(eq(schema.providerPhotos.providerId, pv.id))
-          .orderBy(asc(schema.providerPhotos.sortOrder))
-          .limit(1);
-        const first = photos[0];
-        const urls = first ? await photoUrls(ctx, [first.blobKey]) : [];
-        const revs = await db
-          .select()
-          .from(schema.reviews)
-          .where(eq(schema.reviews.providerId, pv.id));
-        const svcs = await db
-          .select()
-          .from(schema.services)
-          .where(
-            and(
-              eq(schema.services.providerId, pv.id),
-              eq(schema.services.active, true),
-            ),
-          );
-        providers.push({
+      // Batch: satu query foto + satu query review + satu query layanan
+      // untuk semua penyedia — sebelumnya ~3 query per penyedia.
+      const providerIds = providerRows.map((pv) => pv.id);
+      const [allProviderPhotos, allReviews, allServices] = await Promise.all([
+        providerIds.length > 0
+          ? db
+              .select()
+              .from(schema.providerPhotos)
+              .where(inArray(schema.providerPhotos.providerId, providerIds))
+              .orderBy(asc(schema.providerPhotos.sortOrder), asc(schema.providerPhotos.id))
+          : Promise.resolve([]),
+        providerIds.length > 0
+          ? db.select().from(schema.reviews).where(inArray(schema.reviews.providerId, providerIds))
+          : Promise.resolve([]),
+        providerIds.length > 0
+          ? db
+              .select()
+              .from(schema.services)
+              .where(
+                and(
+                  inArray(schema.services.providerId, providerIds),
+                  eq(schema.services.active, true),
+                ),
+              )
+          : Promise.resolve([]),
+      ]);
+      const firstProviderPhotoKey = new Map<number, string>();
+      for (const ph of allProviderPhotos) {
+        if (!firstProviderPhotoKey.has(ph.providerId)) {
+          firstProviderPhotoKey.set(ph.providerId, ph.blobKey);
+        }
+      }
+      const providerFirstKeys = [...firstProviderPhotoKey.values()];
+      const providerFirstUrls = await photoUrls(ctx, providerFirstKeys);
+      const providerUrlByKey = new Map(providerFirstKeys.map((k, i) => [k, providerFirstUrls[i] ?? null]));
+      const reviewAgg = new Map<number, { sum: number; count: number }>();
+      for (const r of allReviews) {
+        const acc = reviewAgg.get(r.providerId) ?? { sum: 0, count: 0 };
+        acc.sum += r.rating;
+        acc.count += 1;
+        reviewAgg.set(r.providerId, acc);
+      }
+      const minPriceByProvider = new Map<number, number>();
+      for (const s of allServices) {
+        const prev = minPriceByProvider.get(s.providerId);
+        if (prev == null || s.price < prev) minPriceByProvider.set(s.providerId, s.price);
+      }
+      const providers = providerRows.map((pv) => {
+        const firstKey = firstProviderPhotoKey.get(pv.id);
+        const agg = reviewAgg.get(pv.id);
+        const minPrice = minPriceByProvider.get(pv.id);
+        return {
           id: pv.id,
           name: pv.name,
           kind: pv.kind,
           cityName: pv.cityId != null ? (names.cities.get(pv.cityId) ?? null) : null,
-          photoUrl: urls[0] ?? null,
+          photoUrl: firstKey ? (providerUrlByKey.get(firstKey) ?? null) : null,
           rating:
-            revs.length > 0
-              ? Math.round((revs.reduce((s, r) => s + r.rating, 0) / revs.length) * 10) / 10
+            agg && agg.count > 0
+              ? Math.round((agg.sum / agg.count) * 10) / 10
               : null,
-          reviewCount: revs.length,
-          startingPrice:
-            svcs.length > 0 ? Math.min(...svcs.map((s) => s.price)) : null,
-        });
-      }
+          reviewCount: agg?.count ?? 0,
+          startingPrice: minPrice ?? null,
+        };
+      });
       return { featuredKos: featured, newestKos: newest, newestItems, providers };
     },
   }),
@@ -1288,6 +1492,12 @@ const catalogActions = {
         ownerId: z.number(),
         ownerName: z.string(),
         ownerVerified: z.boolean(),
+        // Sejak kapan akun pemilik terdaftar + jumlah pengajuan sewa
+        // pemilik ini yang selesai (diterima/selesai) untuk kartu pemilik.
+        ownerSince: z.string(),
+        ownerTransactions: z.number(),
+        nearbyPlaces: z.array(nearbyPlaceShape),
+        recommendations: z.array(propertyCardShape),
         chatTargetUserId: z.number(),
         chatTargetLabel: z.string(),
         whatsapp: z.string().nullable(),
@@ -1315,7 +1525,7 @@ const catalogActions = {
           .where(eq(schema.properties.id, p.id));
       }
       const names = await cityDistrictNames(db);
-      const [photoRows, facRows, ownerRows] = await Promise.all([
+      const [photoRows, facRows, ownerRows, nearbyRows] = await Promise.all([
         db
           .select()
           .from(schema.propertyPhotos)
@@ -1326,8 +1536,46 @@ const catalogActions = {
           .from(schema.propertyFacilities)
           .where(eq(schema.propertyFacilities.propertyId, p.id)),
         db.select().from(schema.users).where(eq(schema.users.id, p.ownerId)),
+        db
+          .select()
+          .from(schema.propertyNearbyPlaces)
+          .where(eq(schema.propertyNearbyPlaces.propertyId, p.id))
+          .orderBy(asc(schema.propertyNearbyPlaces.sortOrder), asc(schema.propertyNearbyPlaces.id)),
       ]);
       const owner = ownerRows[0];
+      // Transaksi berhasil pemilik: pengajuan sewa pada semua listing
+      // pemilik ini yang berstatus diterima atau selesai.
+      const ownerPropertyRows = await db
+        .select({ id: schema.properties.id })
+        .from(schema.properties)
+        .where(eq(schema.properties.ownerId, p.ownerId));
+      const ownerPropertyIds = ownerPropertyRows.map((r) => r.id);
+      const ownerBookings =
+        ownerPropertyIds.length > 0
+          ? await db
+              .select({ status: schema.bookings.status })
+              .from(schema.bookings)
+              .where(inArray(schema.bookings.propertyId, ownerPropertyIds))
+          : [];
+      const ownerTransactions = ownerBookings.filter(
+        (b) => b.status === "diterima" || b.status === "selesai",
+      ).length;
+      // Rekomendasi "Kamu mungkin menyukainya": kos aktif lain, kota yang
+      // sama lebih dulu, lalu yang paling banyak dilihat.
+      const otherRows = await db
+        .select()
+        .from(schema.properties)
+        .where(eq(schema.properties.status, "aktif"));
+      const recRows = otherRows
+        .filter((r) => r.id !== p.id)
+        .sort((a, b) => {
+          const sameCity =
+            (b.cityId != null && b.cityId === p.cityId ? 1 : 0) -
+            (a.cityId != null && a.cityId === p.cityId ? 1 : 0);
+          return sameCity || b.views - a.views;
+        })
+        .slice(0, 4);
+      const recommendations = await propertyCards(ctx, db, recRows);
       const promos = await activePromotions(db, "kos", p.id);
       // Kos Pro: chat ditangani tim adakamar (akun superadmin) lebih dulu.
       const chatTargetUserId =
@@ -1360,6 +1608,14 @@ const catalogActions = {
           ownerId: p.ownerId,
           ownerName: owner?.name ?? "Pemilik",
           ownerVerified: owner?.verified ?? false,
+          ownerSince: (owner?.createdAt ?? p.createdAt).toISOString(),
+          ownerTransactions,
+          nearbyPlaces: nearbyRows.map((n) => ({
+            category: n.category,
+            name: n.name,
+            distanceMeters: n.distanceMeters,
+          })),
+          recommendations,
           chatTargetUserId,
           chatTargetLabel:
             p.tier === "pro" ? "Tim adakamar" : (owner?.name ?? "Pemilik"),
@@ -1368,34 +1624,6 @@ const catalogActions = {
           createdAt: p.createdAt.toISOString(),
         },
       };
-    },
-  }),
-
-  compareProperties: defineAction({
-    description:
-      "Memuat hingga 3 kartu kos untuk dibandingkan berdampingan (harga, fasilitas, tipe penghuni, kamar tersedia).",
-    request: z.object({ ids: z.array(z.number().int().positive()).min(1).max(3) }),
-    response: z.object({
-      properties: z.array(
-        propertyCardShape.extend({ facilities: z.array(z.string()) }),
-      ),
-    }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.properties)
-        .where(inArray(schema.properties.id, args.ids));
-      const cards = await propertyCards(ctx, db, rows);
-      const out = [];
-      for (const card of cards) {
-        const facRows = await db
-          .select()
-          .from(schema.propertyFacilities)
-          .where(eq(schema.propertyFacilities.propertyId, card.id));
-        out.push({ ...card, facilities: facRows.map((f) => f.facility) });
-      }
-      return { properties: out };
     },
   }),
 
@@ -1899,6 +2127,21 @@ const interactionActions = {
         ctx.invalidateQueries();
         return { favorited: false };
       }
+      // Validasi target benar-benar ada — tanpa ini, favorit untuk id
+      // karangan tersimpan sebagai baris yatim yang tidak pernah tampil.
+      if (args.targetType === "kos") {
+        const rows = await db
+          .select({ id: schema.properties.id })
+          .from(schema.properties)
+          .where(eq(schema.properties.id, args.targetId));
+        if (rows.length === 0) throw new Error("Listing tidak ditemukan.");
+      } else {
+        const rows = await db
+          .select({ id: schema.items.id })
+          .from(schema.items)
+          .where(eq(schema.items.id, args.targetId));
+        if (rows.length === 0) throw new Error("Listing tidak ditemukan.");
+      }
       await db.insert(schema.favorites).values({
         userId: me.id,
         targetType: args.targetType,
@@ -2286,6 +2529,37 @@ const interactionActions = {
       if (!p) throw new Error("Kos tidak ditemukan.");
       if (p.status !== "aktif") throw new Error("Kos ini sedang tidak menerima pengajuan.");
       if (p.ownerId === me.id) throw new Error("Anda tidak bisa mengajukan sewa di kos sendiri.");
+      // Tanggal masuk wajib format YYYY-MM-DD yang valid dan tidak di masa lalu.
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(args.checkInDate)) {
+        throw new Error("Tanggal masuk wajib diisi dengan format YYYY-MM-DD.");
+      }
+      const ciParts = args.checkInDate.split("-").map(Number);
+      const ciY = ciParts[0] ?? 0;
+      const ciM = ciParts[1] ?? 0;
+      const ciD = ciParts[2] ?? 0;
+      const parsed = new Date(ciY, ciM - 1, ciD);
+      if (parsed.getFullYear() !== ciY || parsed.getMonth() !== ciM - 1 || parsed.getDate() !== ciD) {
+        throw new Error("Tanggal masuk tidak valid.");
+      }
+      const today = new Date();
+      const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+      if (args.checkInDate < todayStr) {
+        throw new Error("Tanggal masuk tidak boleh di masa lalu.");
+      }
+      // Satu pengguna tidak boleh punya dua pengajuan menunggu untuk kos yang sama.
+      const pending = await db
+        .select({ id: schema.bookings.id })
+        .from(schema.bookings)
+        .where(
+          and(
+            eq(schema.bookings.userId, me.id),
+            eq(schema.bookings.propertyId, p.id),
+            eq(schema.bookings.status, "menunggu"),
+          ),
+        );
+      if (pending.length > 0) {
+        throw new Error("Anda sudah punya pengajuan sewa yang masih menunggu untuk kos ini.");
+      }
       const inserted = await db
         .insert(schema.bookings)
         .values({
@@ -2577,6 +2851,27 @@ const propertyInput = z.object({
   whatsapp: z.string().trim().max(25).default(""),
   facilities: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
   photoKeys: z.array(z.string().max(300)).max(15).default([]),
+  // Tempat terdekat yang diisi manual pemilik/admin (menggantikan peta di
+  // halaman detail): kategori + nama tempat + jarak dalam meter.
+  nearbyPlaces: z
+    .array(
+      z.object({
+        category: z.enum([
+          "makan",
+          "minimarket",
+          "ibadah",
+          "kampus",
+          "rumah_sakit",
+          "belanja",
+          "transportasi",
+          "lainnya",
+        ]),
+        name: z.string().trim().min(1).max(120),
+        distanceMeters: z.number().int().min(0).max(1_000_000),
+      }),
+    )
+    .max(30)
+    .default([]),
 });
 
 async function canManageProperty(
@@ -2781,6 +3076,17 @@ const manageActions = {
           db.insert(schema.propertyPhotos).values({ propertyId: row.id, blobKey: k, sortOrder: i }),
         );
       });
+      input.nearbyPlaces.forEach((np, i) => {
+        stmts.push(
+          db.insert(schema.propertyNearbyPlaces).values({
+            propertyId: row.id,
+            category: np.category,
+            name: np.name,
+            distanceMeters: np.distanceMeters,
+            sortOrder: i,
+          }),
+        );
+      });
       const [first, ...rest] = stmts;
       if (first) await db.batch([first, ...rest]);
       if (ownerId === me.id) await addRole(db, me.id, "pemilik");
@@ -2850,12 +3156,24 @@ const manageActions = {
         .where(eq(schema.properties.id, p.id));
       await db.delete(schema.propertyFacilities).where(eq(schema.propertyFacilities.propertyId, p.id));
       await db.delete(schema.propertyPhotos).where(eq(schema.propertyPhotos.propertyId, p.id));
+      await db.delete(schema.propertyNearbyPlaces).where(eq(schema.propertyNearbyPlaces.propertyId, p.id));
       const stmts: BatchItem<"sqlite">[] = [];
       input.facilities.forEach((f) => {
         stmts.push(db.insert(schema.propertyFacilities).values({ propertyId: p.id, facility: f }));
       });
       input.photoKeys.forEach((k, i) => {
         stmts.push(db.insert(schema.propertyPhotos).values({ propertyId: p.id, blobKey: k, sortOrder: i }));
+      });
+      input.nearbyPlaces.forEach((np, i) => {
+        stmts.push(
+          db.insert(schema.propertyNearbyPlaces).values({
+            propertyId: p.id,
+            category: np.category,
+            name: np.name,
+            distanceMeters: np.distanceMeters,
+            sortOrder: i,
+          }),
+        );
       });
       const [first, ...rest] = stmts;
       if (first) await db.batch([first, ...rest]);
@@ -2880,8 +3198,8 @@ const manageActions = {
       const p = rows[0];
       if (!p) throw new Error("Listing tidak ditemukan.");
       if (!(await canManageProperty(me, p))) throw new Error("Anda tidak mengelola listing ini.");
-      if (args.status === "aktif" && p.status === "ditolak") {
-        throw new Error("Listing yang ditolak harus diajukan ulang lewat status Menunggu Moderasi.");
+      if (args.status === "aktif" && p.status !== "nonaktif" && p.status !== "penuh") {
+        throw new Error("Status listing tidak bisa diubah ke aktif dari status saat ini. Listing yang menunggu moderasi atau ditolak harus disetujui Admin/Superadmin.");
       }
       if (args.status === "menunggu" && p.status !== "ditolak" && p.status !== "nonaktif") {
         throw new Error("Hanya listing ditolak/nonaktif yang bisa diajukan ulang.");
@@ -2923,6 +3241,7 @@ const manageActions = {
         facilities: z.array(z.string()),
         photoKeys: z.array(z.string()),
         photoUrls: z.array(z.string().nullable()),
+        nearbyPlaces: z.array(nearbyPlaceShape),
         status: z.string(),
       }),
     }),
@@ -2933,13 +3252,18 @@ const manageActions = {
       const p = rows[0];
       if (!p) throw new Error("Listing tidak ditemukan.");
       if (!(await canManageProperty(me, p))) throw new Error("Anda tidak mengelola listing ini.");
-      const [facRows, photoRows] = await Promise.all([
+      const [facRows, photoRows, nearbyRows] = await Promise.all([
         db.select().from(schema.propertyFacilities).where(eq(schema.propertyFacilities.propertyId, p.id)),
         db
           .select()
           .from(schema.propertyPhotos)
           .where(eq(schema.propertyPhotos.propertyId, p.id))
           .orderBy(asc(schema.propertyPhotos.sortOrder)),
+        db
+          .select()
+          .from(schema.propertyNearbyPlaces)
+          .where(eq(schema.propertyNearbyPlaces.propertyId, p.id))
+          .orderBy(asc(schema.propertyNearbyPlaces.sortOrder), asc(schema.propertyNearbyPlaces.id)),
       ]);
       return {
         property: {
@@ -2963,6 +3287,11 @@ const manageActions = {
           facilities: facRows.map((f) => f.facility),
           photoKeys: photoRows.map((f) => f.blobKey),
           photoUrls: await photoUrls(ctx, photoRows.map((f) => f.blobKey)),
+          nearbyPlaces: nearbyRows.map((n) => ({
+            category: n.category,
+            name: n.name,
+            distanceMeters: n.distanceMeters,
+          })),
           status: p.status,
         },
       };
@@ -4219,6 +4548,9 @@ const shopActions = {
       if (amount <= 0) {
         throw new Error("Harga paket ini belum diatur Superadmin, jadi belum bisa dibeli.");
       }
+      // Satu voucher hanya sekali per pengguna (migrasi 0014): cek
+      // pemakaian sebelumnya sebelum potongan dihitung.
+      let usedCoupon: typeof schema.coupons.$inferSelect | null = null;
       if (args.couponCode) {
         const coupons = await db
           .select()
@@ -4226,6 +4558,17 @@ const shopActions = {
           .where(eq(schema.coupons.code, args.couponCode.toUpperCase()));
         const c = coupons[0];
         if (!c || !c.active) throw new Error("Kode voucher tidak valid atau sudah tidak aktif.");
+        const used = await db
+          .select({ id: schema.couponRedemptions.id })
+          .from(schema.couponRedemptions)
+          .where(
+            and(
+              eq(schema.couponRedemptions.couponId, c.id),
+              eq(schema.couponRedemptions.userId, me.id),
+            ),
+          );
+        if (used.length > 0) throw new Error("Kode voucher ini sudah pernah Anda pakai.");
+        usedCoupon = c;
         amount = Math.round(amount * (1 - c.discountPercent / 100));
       }
       const code = `AKM-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
@@ -4247,6 +4590,13 @@ const shopActions = {
         .returning({ id: schema.paymentTransactions.id });
       const row = inserted[0];
       if (!row) throw new Error("Gagal membuat transaksi.");
+      if (usedCoupon) {
+        await db.insert(schema.couponRedemptions).values({
+          couponId: usedCoupon.id,
+          userId: me.id,
+          transactionId: row.id,
+        });
+      }
       await notifySuperadmins(db, "Pembayaran menunggu verifikasi", `${def.name} — ${code}.`, "pembayaran");
       ctx.invalidateQueries();
       return { transactionId: row.id, code, amount };
@@ -4762,6 +5112,7 @@ const staffActions = {
       const rows = await db.select().from(schema.properties).where(eq(schema.properties.id, args.id));
       const p = rows[0];
       if (!p) throw new Error("Listing tidak ditemukan.");
+      if (p.status !== "menunggu") throw new Error("Listing ini tidak sedang menunggu moderasi.");
       if (!args.approve && !args.note) throw new Error("Penolakan wajib disertai alasan.");
       await db
         .update(schema.properties)
@@ -4802,6 +5153,7 @@ const staffActions = {
       const rows = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
       const it = rows[0];
       if (!it) throw new Error("Barang tidak ditemukan.");
+      if (it.status !== "menunggu") throw new Error("Barang ini tidak sedang menunggu moderasi.");
       if (!args.approve && !args.note) throw new Error("Penolakan wajib disertai alasan.");
       await db
         .update(schema.items)
@@ -5014,6 +5366,7 @@ const staffActions = {
       const rows = await db.select().from(schema.verificationRequests).where(eq(schema.verificationRequests.id, args.id));
       const v = rows[0];
       if (!v) throw new Error("Pengajuan tidak ditemukan.");
+      if (v.status !== "menunggu") throw new Error("Pengajuan verifikasi ini sudah diselesaikan.");
       if (!args.approve && !args.note) throw new Error("Penolakan wajib disertai alasan.");
       await db
         .update(schema.verificationRequests)
@@ -5050,18 +5403,36 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
-      if (args.id != null) {
-        await db.update(schema.cities).set({ name: args.name }).where(eq(schema.cities.id, args.id));
-        await audit(db, me.id, "kota_ubah", args.name);
+      // Cek duplikat dulu (tanpa membedakan huruf besar/kecil) supaya
+      // penolakan berbunyi ramah, bukan pesan SQL mentah dari constraint
+      // unik nama kota.
+      const allCities = await db
+        .select({ id: schema.cities.id, name: schema.cities.name })
+        .from(schema.cities);
+      const clash = allCities.find(
+        (c) =>
+          c.name.trim().toLowerCase() === args.name.trim().toLowerCase() &&
+          c.id !== args.id,
+      );
+      if (clash) throw new Error("Kota dengan nama itu sudah ada.");
+      try {
+        if (args.id != null) {
+          await db.update(schema.cities).set({ name: args.name }).where(eq(schema.cities.id, args.id));
+          await audit(db, me.id, "kota_ubah", args.name);
+          ctx.invalidateQueries();
+          return { id: args.id };
+        }
+        const inserted = await db.insert(schema.cities).values({ name: args.name }).returning({ id: schema.cities.id });
+        const row = inserted[0];
+        if (!row) throw new Error("Gagal menyimpan kota.");
+        await audit(db, me.id, "kota_tambah", args.name);
         ctx.invalidateQueries();
-        return { id: args.id };
+        return { id: row.id };
+      } catch (e) {
+        // Jaring pengaman balapan dua permintaan bersamaan.
+        if (isUniqueViolation(e)) throw new Error("Kota dengan nama itu sudah ada.");
+        throw e;
       }
-      const inserted = await db.insert(schema.cities).values({ name: args.name }).returning({ id: schema.cities.id });
-      const row = inserted[0];
-      if (!row) throw new Error("Gagal menyimpan kota.");
-      await audit(db, me.id, "kota_tambah", args.name);
-      ctx.invalidateQueries();
-      return { id: row.id };
     },
   }),
 
@@ -5078,20 +5449,32 @@ const staffActions = {
       requireRole(me, "admin", "superadmin");
       // Tolak penghapusan bila kota masih dipakai — kalau tidak, kos/barang/
       // jasa/kata kunci yang merujuk kota ini jadi yatim (cityId menunjuk
-      // baris yang sudah tidak ada).
+      // baris yang sudah tidak ada). Referensi lewat districtId ikut
+      // dihitung: properti/barang/jasa dengan cityId null tapi districtId
+      // di kecamatan kota ini juga menghalangi penghapusan, kalau tidak
+      // districtId-nya jadi yatim saat kecamatan ikut terhapus.
+      const districtRows = await db
+        .select({ id: schema.districts.id })
+        .from(schema.districts)
+        .where(eq(schema.districts.cityId, args.id));
+      const districtIds = districtRows.map((d) => d.id);
+      const cityOrDistrict = (cityCol: any, districtCol: any) =>
+        districtIds.length > 0
+          ? or(eq(cityCol, args.id), inArray(districtCol, districtIds))
+          : eq(cityCol, args.id);
       const [props, items, providers, keywords] = await Promise.all([
         db
           .select({ id: schema.properties.id })
           .from(schema.properties)
-          .where(eq(schema.properties.cityId, args.id)),
+          .where(cityOrDistrict(schema.properties.cityId, schema.properties.districtId)),
         db
           .select({ id: schema.items.id })
           .from(schema.items)
-          .where(eq(schema.items.cityId, args.id)),
+          .where(cityOrDistrict(schema.items.cityId, schema.items.districtId)),
         db
           .select({ id: schema.serviceProviders.id })
           .from(schema.serviceProviders)
-          .where(eq(schema.serviceProviders.cityId, args.id)),
+          .where(cityOrDistrict(schema.serviceProviders.cityId, schema.serviceProviders.districtId)),
         db
           .select({ id: schema.placeKeywords.id })
           .from(schema.placeKeywords)
@@ -5277,6 +5660,16 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
+      // Tolak penghapusan bila kategori masih dipakai barang.
+      const used = await db
+        .select({ id: schema.items.id })
+        .from(schema.items)
+        .where(eq(schema.items.categoryId, args.id));
+      if (used.length > 0) {
+        throw new Error(
+          `Kategori ini masih dipakai oleh ${used.length} barang. Hapus atau pindahkan dulu sebelum menghapus kategori.`,
+        );
+      }
       await db.delete(schema.itemCategories).where(eq(schema.itemCategories.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -5297,24 +5690,40 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
-      if (args.id != null) {
-        await db
-          .update(schema.coupons)
-          .set({ code: args.code.toUpperCase(), discountPercent: args.discountPercent, active: args.active })
-          .where(eq(schema.coupons.id, args.id));
-        await audit(db, me.id, "voucher_ubah", args.code);
+      // Cek kode duplikat dulu supaya penolakannya ramah, bukan pesan SQL
+      // mentah dari constraint unik kode voucher.
+      const code = args.code.toUpperCase();
+      const allCoupons = await db
+        .select({ id: schema.coupons.id, code: schema.coupons.code })
+        .from(schema.coupons);
+      const clash = allCoupons.find(
+        (c) => c.code.toUpperCase() === code && c.id !== args.id,
+      );
+      if (clash) throw new Error("Kode voucher itu sudah dipakai voucher lain.");
+      try {
+        if (args.id != null) {
+          await db
+            .update(schema.coupons)
+            .set({ code, discountPercent: args.discountPercent, active: args.active })
+            .where(eq(schema.coupons.id, args.id));
+          await audit(db, me.id, "voucher_ubah", args.code);
+          ctx.invalidateQueries();
+          return { id: args.id };
+        }
+        const inserted = await db
+          .insert(schema.coupons)
+          .values({ code, discountPercent: args.discountPercent, active: args.active })
+          .returning({ id: schema.coupons.id });
+        const row = inserted[0];
+        if (!row) throw new Error("Gagal menyimpan voucher.");
+        await audit(db, me.id, "voucher_tambah", args.code);
         ctx.invalidateQueries();
-        return { id: args.id };
+        return { id: row.id };
+      } catch (e) {
+        // Jaring pengaman balapan dua permintaan bersamaan.
+        if (isUniqueViolation(e)) throw new Error("Kode voucher itu sudah dipakai voucher lain.");
+        throw e;
       }
-      const inserted = await db
-        .insert(schema.coupons)
-        .values({ code: args.code.toUpperCase(), discountPercent: args.discountPercent, active: args.active })
-        .returning({ id: schema.coupons.id });
-      const row = inserted[0];
-      if (!row) throw new Error("Gagal menyimpan voucher.");
-      await audit(db, me.id, "voucher_tambah", args.code);
-      ctx.invalidateQueries();
-      return { id: row.id };
     },
   }),
 
@@ -5328,6 +5737,10 @@ const staffActions = {
           code: z.string(),
           discountPercent: z.number(),
           active: z.boolean(),
+          // Jumlah pemakaian tercatat di coupon_redemptions; kupon yang
+          // sudah pernah dipakai tidak bisa dihapus (UI menonaktifkan
+          // tombol hapusnya).
+          usedCount: z.number(),
         }),
       ),
     }),
@@ -5336,12 +5749,20 @@ const staffActions = {
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
       const rows = await db.select().from(schema.coupons).orderBy(desc(schema.coupons.id));
+      const redemptions = await db
+        .select({ couponId: schema.couponRedemptions.couponId })
+        .from(schema.couponRedemptions);
+      const counts = new Map<number, number>();
+      for (const r of redemptions) {
+        counts.set(r.couponId, (counts.get(r.couponId) ?? 0) + 1);
+      }
       return {
         coupons: rows.map((c) => ({
           id: c.id,
           code: c.code,
           discountPercent: c.discountPercent,
           active: c.active,
+          usedCount: counts.get(c.id) ?? 0,
         })),
       };
     },
@@ -5358,6 +5779,18 @@ const staffActions = {
       const db = ctx.db<typeof schema>();
       const me = await requireUser(db, args.sessionToken);
       requireRole(me, "admin", "superadmin");
+      // Kupon yang sudah pernah dipakai tercatat di coupon_redemptions
+      // (foreign key) — penghapusannya memang harus ditolak, tetapi
+      // dengan pesan ramah, bukan pesan SQL mentah.
+      const used = await db
+        .select({ id: schema.couponRedemptions.id })
+        .from(schema.couponRedemptions)
+        .where(eq(schema.couponRedemptions.couponId, args.id));
+      if (used.length > 0) {
+        throw new Error(
+          "Kupon sudah pernah dipakai, tidak bisa dihapus. Nonaktifkan saja kuponnya bila tidak ingin dipakai lagi.",
+        );
+      }
       await db.delete(schema.coupons).where(eq(schema.coupons.id, args.id));
       await audit(db, me.id, "voucher_hapus", `#${args.id}`);
       ctx.invalidateQueries();
@@ -5477,6 +5910,7 @@ const staffActions = {
   }),
 
   createStaffAccount: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Superadmin membuat akun baru dengan peran apa pun (termasuk Admin dan Superadmin — peran staf tidak bisa mendaftar sendiri), lengkap dengan tingkat pemilik bila perlu.",
     request: z.object({
@@ -5507,7 +5941,7 @@ const staffActions = {
           name: args.name,
           email,
           phone: args.phone,
-          passwordHash: await hashPassword(args.password),
+          passwordHash: await hashPassword(ctx, args.password),
         })
         .returning({ id: schema.users.id });
       const row = inserted[0];
@@ -5687,6 +6121,11 @@ const staffActions = {
           .update(schema.paymentTransactions)
           .set({ status: "gagal" })
           .where(eq(schema.paymentTransactions.id, tx.id));
+        // Pembayaran gagal = voucher belum terpakai: lepas pencatatan
+        // pemakaian agar pembeli bisa memakai voucher itu lagi.
+        await db
+          .delete(schema.couponRedemptions)
+          .where(eq(schema.couponRedemptions.transactionId, tx.id));
         await notify(db, tx.userId, "Pembayaran tidak terverifikasi", `Pembayaran ${tx.packageName} (${tx.code}) dinyatakan gagal. Hubungi admin bila ini keliru.`, "pembayaran");
         await audit(db, me.id, "pembayaran_tolak", `${tx.code} Rp${tx.amount}`);
         ctx.invalidateQueries();
@@ -5924,6 +6363,88 @@ const staffActions = {
         }
       }
       await audit(db, me.id, "pengaturan_ubah", entries.map(([k, v]) => `${k}=${v}`).join(", "));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getBrandingSettings: defineAction({
+    description:
+      "Superadmin membaca pengaturan logo aplikasi dan QRIS pembayaran resmi saat ini: kunci blob, URL pratinjau, dan nama pemilik rekening.",
+    request: z.object({ sessionToken: z.string().max(200) }),
+    response: z.object({
+      logoBlobKey: z.string(),
+      logoUrl: z.string().nullable(),
+      qrisBlobKey: z.string(),
+      qrisUrl: z.string().nullable(),
+      qrisAccountName: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
+      const b = await getBranding(db);
+      const [logoUrls, qrisUrls] = await Promise.all([
+        b.logoBlobKey ? photoUrls(ctx, [b.logoBlobKey]) : Promise.resolve([] as (string | null)[]),
+        b.qrisBlobKey ? photoUrls(ctx, [b.qrisBlobKey]) : Promise.resolve([] as (string | null)[]),
+      ]);
+      return {
+        logoBlobKey: b.logoBlobKey,
+        logoUrl: logoUrls[0] ?? null,
+        qrisBlobKey: b.qrisBlobKey,
+        qrisUrl: qrisUrls[0] ?? null,
+        qrisAccountName: b.qrisAccountName,
+      };
+    },
+  }),
+
+  updateBranding: defineAction({
+    description:
+      "Superadmin mengatur logo aplikasi dan QRIS pembayaran resmi: kunci blob dari uploadImage (string kosong = gambar dihapus) plus nama pemilik rekening yang tampil di halaman pembayaran promo/slot.",
+    request: z.object({
+      sessionToken: z.string().max(200),
+      logoBlobKey: z.string().trim().max(300),
+      qrisBlobKey: z.string().trim().max(300),
+      qrisAccountName: z.string().trim().max(120),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const me = await requireUser(db, args.sessionToken);
+      requireRole(me, "superadmin");
+      // Kunci blob harus benar-benar ada di penyimpanan (berasal dari
+      // uploadImage) — jangan simpan kunci karangan yang tidak bisa tampil.
+      for (const [label, key] of [
+        ["Logo", args.logoBlobKey],
+        ["QRIS", args.qrisBlobKey],
+      ] as const) {
+        if (key) {
+          const meta = await ctx.blobs.head(key);
+          if (!meta) {
+            throw new Error(`Berkas ${label} tidak ditemukan. Unggah ulang gambarnya.`);
+          }
+        }
+      }
+      const prev = await getBranding(db);
+      await setSettingString(db, BRANDING_KEYS.logo, args.logoBlobKey);
+      await setSettingString(db, BRANDING_KEYS.qris, args.qrisBlobKey);
+      await setSettingString(db, BRANDING_KEYS.qrisName, args.qrisAccountName);
+      // Blob lama yang sudah diganti/dihapus dibersihkan agar tidak menumpuk.
+      for (const oldKey of [prev.logoBlobKey, prev.qrisBlobKey]) {
+        if (oldKey && oldKey !== args.logoBlobKey && oldKey !== args.qrisBlobKey) {
+          try {
+            await ctx.blobs.delete(oldKey);
+          } catch {
+            // Pembersihan blob lama bersifat best-effort.
+          }
+        }
+      }
+      await audit(
+        db,
+        me.id,
+        "branding_ubah",
+        `logo=${args.logoBlobKey ? "ada" : "kosong"}, qris=${args.qrisBlobKey ? "ada" : "kosong"}, nama_pemilik=${args.qrisAccountName || "-"}`,
+      );
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -6276,6 +6797,7 @@ const staffActions = {
   }),
 
   seedSampleListings: defineAction({
+    privileged: [privileged.hashPasswordArgon2],
     description:
       "Menanam data contoh yang DIMINTA Danny agar tampilan listing bisa dilihat: 4 listing kos aktif (putra/putri/campur di Yogyakarta & Sleman) dan 6 barang kos aktif (kasur, lemari, meja belajar, kipas angin, rice cooker, kulkas mini), semuanya berlabel \"Contoh\" di judul dan dimiliki dua akun contoh berlabel jelas (Pemilik Contoh & Penjual Contoh). Idempoten dua lapis seperti seedSampleBanners: penanda di tabel settings membuat aksi hanya berjalan sekali, dan setiap akun/listing/barang juga dicek keberadaannya per baris sebelum ditambah. Baris yang ditanam adalah baris properties/items biasa berstatus aktif sehingga bisa diubah/dinonaktifkan/dihapus Danny dari Panel Admin seperti listing biasa. Foto tidak diunggah: kartu dan galeri menampilkan ilustrasi kamar bawaan aplikasi untuk listing tanpa foto. Tidak menyentuh data master wilayah, banner, atau akun yang sudah ada.",
     request: z.object({ sessionToken: tokenArg }),
@@ -6322,8 +6844,7 @@ const staffActions = {
             name: args.name,
             email: args.email,
             phone: "",
-            passwordHash: await hashPassword(
-              `contoh-tidak-untuk-login-${crypto.randomUUID()}`,
+            passwordHash: await hashPassword(ctx, `contoh-tidak-untuk-login-${crypto.randomUUID()}`,
             ),
           })
           .returning({ id: schema.users.id });
@@ -6617,6 +7138,151 @@ const staffActions = {
       );
       ctx.invalidateQueries();
       return { propertiesSeeded, itemsSeeded, skipped: false };
+    },
+  }),
+
+  seedSampleNearbyPlaces: defineAction({
+    description:
+      "Mengisi data contoh \"Tempat Terdekat\" untuk 4 listing kos contoh (Melati/Anggrek/Cempaka/Flamboyan) yang ditanam seedSampleListings sebelum fitur tempat terdekat ada, supaya bagian Tempat Terdekat langsung terlihat di halaman detail kos contoh: tiap kos diberi 5-6 tempat yang masuk akal dengan lokasinya di Yogyakarta/Sleman (kampus, minimarket, masjid, warung makan, apotek, rumah sakit, dll.) lengkap dengan kategori dan jarak meter. HANYA menyentuh listing milik akun Pemilik Contoh yang judulnya persis judul contoh dan yang BELUM punya baris tempat terdekat sama sekali — listing asli pengguna dan isi manual admin tidak pernah diubah. Idempoten: penanda di tabel settings membuat aksi hanya berjalan sekali. Boleh dipanggil tanpa sesi oleh pemanggilan sistem satu kali (post-submit) karena cakupannya sempit dan datanya tetap; bila token sesi disertakan, token itu wajib milik superadmin.",
+    request: z.object({ sessionToken: tokenArg }),
+    response: z.object({
+      propertiesFilled: z.number(),
+      placesSeeded: z.number(),
+      skipped: z.boolean(),
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{
+      propertiesFilled: number;
+      placesSeeded: number;
+      skipped: boolean;
+    }> {
+      const db = ctx.db<typeof schema>();
+      // Panggilan UI (dengan token) wajib superadmin; panggilan sistem
+      // satu kali tanpa token diizinkan karena aksi ini hanya menulis
+      // data contoh tetap ke listing contoh (lihat deskripsi aksi).
+      if (args.sessionToken) {
+        const me = await requireUser(db, args.sessionToken);
+        requireRole(me, "superadmin");
+      }
+      const marker = await db
+        .select()
+        .from(schema.settings)
+        .where(eq(schema.settings.key, "tempat_terdekat_contoh_ditanam"));
+      if (marker.length > 0) {
+        return { propertiesFilled: 0, placesSeeded: 0, skipped: true };
+      }
+      const ownerRows = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.email, "pemilik.contoh@adakamar.id"));
+      const owner = ownerRows[0];
+      if (!owner) {
+        // Listing contoh belum ditanam — jangan pasang penanda, supaya
+        // aksi masih bisa berjalan setelah listing contoh ada.
+        return { propertiesFilled: 0, placesSeeded: 0, skipped: true };
+      }
+
+      // Rencana tempat terdekat per judul kos contoh, disesuaikan dengan
+      // kawasan contohnya (koordinat contoh di seedSampleListings).
+      type NearbyCategory =
+        (typeof schema.propertyNearbyPlaces.$inferInsert)["category"];
+      const plans: {
+        title: string;
+        places: { category: NearbyCategory; name: string; distanceMeters: number }[];
+      }[] = [
+        {
+          // Depok, Sleman — kawasan Bulaksumur/UGM.
+          title: "Kos Contoh Melati — Putra Dekat UGM",
+          places: [
+            { category: "makan", name: "Warung Burjo & Indomie 24 Jam", distanceMeters: 200 },
+            { category: "minimarket", name: "Indomaret Caturtunggal", distanceMeters: 350 },
+            { category: "kampus", name: "Universitas Gadjah Mada (UGM)", distanceMeters: 500 },
+            { category: "ibadah", name: "Masjid Kampus UGM", distanceMeters: 900 },
+            { category: "lainnya", name: "Apotek K-24 Gejayan", distanceMeters: 1100 },
+            { category: "rumah_sakit", name: "RSUP Dr. Sardjito", distanceMeters: 1800 },
+          ],
+        },
+        {
+          // Gondokusuman, Yogyakarta — kawasan Demangan/Jl. Solo.
+          title: "Kos Contoh Anggrek — Putri Gondokusuman",
+          places: [
+            { category: "makan", name: "Warung Makan Bu Tini", distanceMeters: 200 },
+            { category: "minimarket", name: "Alfamart Demangan", distanceMeters: 300 },
+            { category: "belanja", name: "Galeria Mall Yogyakarta", distanceMeters: 800 },
+            { category: "kampus", name: "Kampus UIN Sunan Kalijaga", distanceMeters: 1200 },
+            { category: "ibadah", name: "Masjid Syuhada Kotabaru", distanceMeters: 1500 },
+            { category: "rumah_sakit", name: "RS Bethesda Yogyakarta", distanceMeters: 1700 },
+          ],
+        },
+        {
+          // Mlati, Sleman — kawasan Jombor/Jl. Magelang.
+          title: "Kos Contoh Cempaka — Campur Mlati",
+          places: [
+            { category: "makan", name: "Warung Sate & Tongseng Pak Dul", distanceMeters: 350 },
+            { category: "minimarket", name: "Indomaret Jl. Magelang", distanceMeters: 400 },
+            { category: "ibadah", name: "Masjid Al-Ikhlas Mlati", distanceMeters: 600 },
+            { category: "kampus", name: "Kampus UTY Jombor", distanceMeters: 1300 },
+            { category: "transportasi", name: "Terminal Jombor", distanceMeters: 1400 },
+            { category: "belanja", name: "Jogja City Mall", distanceMeters: 1900 },
+          ],
+        },
+        {
+          // Umbulharjo, Yogyakarta — kawasan Prawirotaman.
+          title: "Kos Contoh Flamboyan — Campur Umbulharjo",
+          places: [
+            { category: "minimarket", name: "Indomaret Prawirotaman", distanceMeters: 250 },
+            { category: "makan", name: "Angkringan & Kopi Prawirotaman", distanceMeters: 300 },
+            { category: "belanja", name: "Pasar Prawirotaman", distanceMeters: 500 },
+            { category: "kampus", name: "Kampus UAD Umbulharjo", distanceMeters: 900 },
+            { category: "rumah_sakit", name: "RSUD Kota Yogyakarta (Wirosaban)", distanceMeters: 1300 },
+            { category: "ibadah", name: "Masjid Jogokariyan", distanceMeters: 1600 },
+          ],
+        },
+      ];
+
+      let propertiesFilled = 0;
+      let placesSeeded = 0;
+      for (const plan of plans) {
+        const propRows = await db
+          .select()
+          .from(schema.properties)
+          .where(eq(schema.properties.title, plan.title));
+        const prop = propRows.find((p) => p.ownerId === owner.id);
+        if (!prop) continue;
+        const existing = await db
+          .select()
+          .from(schema.propertyNearbyPlaces)
+          .where(eq(schema.propertyNearbyPlaces.propertyId, prop.id));
+        // Sudah ada isian (manual dari admin/pemilik) — jangan ditimpa.
+        if (existing.length > 0) continue;
+        const stmts: BatchItem<"sqlite">[] = plan.places.map((np, i) =>
+          db.insert(schema.propertyNearbyPlaces).values({
+            propertyId: prop.id,
+            category: np.category,
+            name: np.name,
+            distanceMeters: np.distanceMeters,
+            sortOrder: i + 1,
+          }),
+        );
+        const [first, ...rest] = stmts;
+        if (first) await db.batch([first, ...rest]);
+        propertiesFilled += 1;
+        placesSeeded += plan.places.length;
+      }
+
+      await db
+        .insert(schema.settings)
+        .values({ key: "tempat_terdekat_contoh_ditanam", value: "1" });
+      await audit(
+        db,
+        null,
+        "tempat_terdekat_contoh_tanam",
+        `${placesSeeded} tempat terdekat contoh ditanam untuk ${propertiesFilled} listing kos contoh atas permintaan Danny`,
+      );
+      ctx.invalidateQueries();
+      return { propertiesFilled, placesSeeded, skipped: false };
     },
   }),
 

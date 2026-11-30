@@ -74,7 +74,6 @@ export function App() {
   const queryClient = useQueryClient();
   const [token, setTokenState] = useState<string | null>(() => loadToken());
   const [stack, setStack] = useState<View[]>([{ name: "home" }]);
-
   const view = stack[stack.length - 1] ?? { name: "home" as const };
 
   const setToken = useCallback((t: string | null) => {
@@ -165,6 +164,13 @@ export function App() {
         {/* Bilah utilitas atas: kembali, chat, notifikasi (tanpa nama aplikasi — shell sudah menampilkannya) */}
         <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
           <div className="mx-auto flex max-w-3xl items-center gap-2 px-4 py-2">
+            {boot.data?.branding.logoUrl && (
+              <img
+                src={boot.data.branding.logoUrl}
+                alt="Logo adakamar.id"
+                className="h-8 w-auto max-w-28 shrink-0 object-contain"
+              />
+            )}
             {stack.length > 1 ? (
               <button
                 type="button"
@@ -180,7 +186,6 @@ export function App() {
               </span>
             )}
             <span className="flex-1" />
-
             <button
               type="button"
               onClick={() => go({ name: "chats" })}

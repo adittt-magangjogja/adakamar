@@ -89,8 +89,22 @@
     {
       "idx": 12,
       "version": "6",
-      "when": 1795768000000,
+      "when": 1795973551156,
       "tag": "0013_auth_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1795973551156,
+      "tag": "0014_coupon_redemptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1796004644617,
+      "tag": "0015_add_property_nearby_places",
       "breakpoints": true
     }
   ]

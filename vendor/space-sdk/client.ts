@@ -3,6 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
 import type { ActionsModule } from "./server";
 
+
 export const spaceQueryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
@@ -32,14 +33,20 @@ export function createActionClient<A extends ActionsModule>(): ActionClient<A> {
   });
 }
 
-export function SafeAreaTopScrim() {
+export function SafeAreaTopScrim(_props: { backgroundColor?: string }) {
   return null;
 }
 
-export function fileToBase64(file: Blob): Promise<string> {
+export function fileToBase64(
+  file: Blob,
+): Promise<{ dataBase64: string; mimeType: string }> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
+    r.onload = () =>
+      resolve({
+        dataBase64: String(r.result).split(",")[1] ?? "",
+        mimeType: file.type || "application/octet-stream",
+      });
     r.onerror = () => reject(r.error ?? new Error("Gagal membaca file"));
     r.readAsDataURL(file);
   });

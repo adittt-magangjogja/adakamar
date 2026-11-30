@@ -22,7 +22,7 @@ const FIELDS = actionFields<typeof Actions>();
 // ------------------------------------------------------------ autentikasi
 
 export function AuthScreen({ mode }: { mode: "login" | "register" | "setup" }) {
-  const { setToken, go } = useApp();
+  const { setToken, go, boot } = useApp();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -70,6 +70,13 @@ export function AuthScreen({ mode }: { mode: "login" | "register" | "setup" }) {
     mode === "setup" ? "Buat akun Superadmin pertama" : mode === "register" ? "Daftar akun baru" : "Masuk ke adakamar.id";
   return (
     <div className="mx-auto max-w-md px-4 pb-8 pt-6">
+      {boot?.branding.logoUrl && (
+        <img
+          src={boot.branding.logoUrl}
+          alt="Logo adakamar.id"
+          className="mb-4 h-12 w-auto max-w-44 object-contain"
+        />
+      )}
       <h1 className="text-2xl font-extrabold tracking-tight text-[var(--text)]">{title}</h1>
       <p className="mt-1 text-sm text-[var(--dim)]">
         {mode === "setup"
@@ -167,7 +174,7 @@ export function AuthScreen({ mode }: { mode: "login" | "register" | "setup" }) {
   );
 }
 
-// ------------------------------------------------------------ favorit & bandingkan
+// ------------------------------------------------------------ favorit
 
 export function FavoritesScreen() {
   const { token, go } = useApp();
@@ -181,7 +188,7 @@ export function FavoritesScreen() {
       <div className="px-4 py-8">
         <EmptyState
           title="Masuk untuk melihat favorit"
-          body="Simpan kos dan barang yang menarik, lalu bandingkan sebelum memutuskan."
+          body="Simpan kos dan barang yang menarik, lalu buka detailnya sebelum memutuskan."
           action={
             <button type="button" onClick={() => go({ name: "auth", mode: "login" })} className="min-h-11 rounded-xl bg-[var(--accent)] px-5 text-sm font-bold text-[var(--accent-ink)]">
               Masuk
@@ -242,7 +249,6 @@ export function FavoritesScreen() {
     </div>
   );
 }
-
 
 // ------------------------------------------------------------ akun
 

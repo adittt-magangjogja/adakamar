@@ -4,7 +4,7 @@ import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { Check, Circle } from "lucide-react";
-import { FASILITAS_ICONS, FASILITAS_OPTIONS, parseLocationInput, rp, useApp } from "./lib";
+import { FASILITAS_ICONS, FASILITAS_OPTIONS, NEARBY_CATEGORIES, parseLocationInput, rp, useApp } from "./lib";
 import { requestPosition, reverseGeocode } from "./geo";
 import { OsmMap } from "./osm-map";
 import {
@@ -93,6 +93,7 @@ interface PropertyFormState {
   facilities: string[];
   photoKeys: string[];
   photoUrls: (string | null)[];
+  nearbyPlaces: { category: string; name: string; distanceMeters: string }[];
 }
 
 const emptyPropertyForm: PropertyFormState = {
@@ -115,6 +116,7 @@ const emptyPropertyForm: PropertyFormState = {
   facilities: [],
   photoKeys: [],
   photoUrls: [],
+  nearbyPlaces: [],
 };
 
 export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; ownerUserId?: number }) {
@@ -268,6 +270,11 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
         facilities: p.facilities,
         photoKeys: p.photoKeys,
         photoUrls: p.photoUrls,
+        nearbyPlaces: p.nearbyPlaces.map((n) => ({
+          category: n.category,
+          name: n.name,
+          distanceMeters: String(n.distanceMeters),
+        })),
       });
       if (p.latitude != null && p.longitude != null) {
         void lookupArea(p.latitude, p.longitude);
@@ -297,6 +304,13 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
         whatsapp: form.whatsapp,
         facilities: form.facilities,
         photoKeys: form.photoKeys,
+        nearbyPlaces: form.nearbyPlaces
+          .filter((n) => n.name.trim() !== "")
+          .map((n) => ({
+            category: n.category as "makan" | "minimarket" | "ibadah" | "kampus" | "rumah_sakit" | "belanja" | "transportasi" | "lainnya",
+            name: n.name.trim(),
+            distanceMeters: Math.max(0, Math.round(Number(n.distanceMeters) || 0)),
+          })),
       };
       if (editId != null) {
         return await api.updateProperty({ sessionToken: token!, id: editId, property: payload });
@@ -404,7 +418,7 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor="prop-lat" className={labelCls}>Latitude (opsional, untuk jarak & peta)</label>
+            <label htmlFor="prop-lat" className={labelCls}>Latitude (opsional, untuk urutan terdekat)</label>
             <input id="prop-lat" {...FIELDS.createProperty.property.latitude} value={form.latitude} onChange={(e) => set({ latitude: e.target.value })} inputMode="decimal" placeholder="-7.797068" className={inputCls} />
           </div>
           <div>
@@ -456,8 +470,86 @@ export function PropertyFormScreen({ editId, ownerUserId }: { editId?: number; o
           )}
           <p className="mt-1 text-[11px] leading-relaxed text-[var(--dim)]">
             Ketuk peta atau geser penanda untuk memasang titik kos — titik ini dipakai pencari untuk
-            mengurutkan kos terdekat dan ditampilkan sebagai peta di halaman kos Anda.
+            mengurutkan kos terdekat dari lokasi mereka.
           </p>
+        </div>
+        <div>
+          <span className={labelCls}>Tempat terdekat (opsional)</span>
+          <p className="mb-2 text-xs leading-relaxed text-[var(--dim)]">
+            Isi tempat-tempat di sekitar kos secara manual — tampil di halaman kos sebagai daftar
+            ikon + nama + jarak, menggantikan peta. Baris tanpa nama tempat tidak disimpan.
+          </p>
+          <div className="space-y-2">
+            {form.nearbyPlaces.map((np, i) => (
+              <div key={i} className="flex flex-wrap items-end gap-2 rounded-2xl bg-[var(--surface)] p-3 ring-1 ring-[var(--border)]">
+                <div className="min-w-32 flex-1">
+                  <label htmlFor={`nearby-cat-${i}`} className={labelCls}>Kategori</label>
+                  <select
+                    id={`nearby-cat-${i}`}
+                    value={np.category}
+                    onChange={(e) =>
+                      set({
+                        nearbyPlaces: form.nearbyPlaces.map((x, j) => (j === i ? { ...x, category: e.target.value } : x)),
+                      })
+                    }
+                    className={inputCls}
+                  >
+                    {NEARBY_CATEGORIES.map((c) => (
+                      <option key={c.key} value={c.key}>{c.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="min-w-40 flex-[2]">
+                  <label htmlFor={`nearby-name-${i}`} className={labelCls}>Nama tempat</label>
+                  <input
+                    id={`nearby-name-${i}`}
+                    value={np.name}
+                    maxLength={120}
+                    onChange={(e) =>
+                      set({
+                        nearbyPlaces: form.nearbyPlaces.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
+                      })
+                    }
+                    placeholder="cth. Indomaret Point, UGM, Warteg Bahari"
+                    className={inputCls}
+                  />
+                </div>
+                <div className="w-28">
+                  <label htmlFor={`nearby-dist-${i}`} className={labelCls}>Jarak (meter)</label>
+                  <input
+                    id={`nearby-dist-${i}`}
+                    value={np.distanceMeters}
+                    inputMode="numeric"
+                    min={0}
+                    max={1000000}
+                    onChange={(e) =>
+                      set({
+                        nearbyPlaces: form.nearbyPlaces.map((x, j) => (j === i ? { ...x, distanceMeters: e.target.value } : x)),
+                      })
+                    }
+                    placeholder="350"
+                    className={inputCls}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => set({ nearbyPlaces: form.nearbyPlaces.filter((_, j) => j !== i) })}
+                  aria-label={`Hapus tempat terdekat ${np.name || i + 1}`}
+                  className="min-h-10 rounded-xl bg-[var(--surface-2)] px-3 text-sm font-bold text-[var(--danger)]"
+                >
+                  Hapus
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => set({ nearbyPlaces: [...form.nearbyPlaces, { category: "makan", name: "", distanceMeters: "" }] })}
+            disabled={form.nearbyPlaces.length >= 30}
+            className="mt-2 min-h-10 rounded-xl bg-[var(--surface)] px-4 text-sm font-bold text-[var(--accent)] ring-1 ring-[var(--border)] disabled:opacity-50"
+          >
+            + Tambah tempat terdekat
+          </button>
         </div>
         <div className="grid grid-cols-3 gap-3">
           <div>
@@ -1013,6 +1105,32 @@ interface PackageOption {
   price: number;
 }
 
+// QRIS resmi (diatur Superadmin di Pengaturan): tampil di halaman
+// pembayaran promo/slot hanya bila gambarnya sudah diunggah. Bila belum,
+// komponen ini tidak merender apa pun dan pembayaran berjalan manual
+// (transfer + bukti + verifikasi Superadmin) seperti sebelumnya.
+function QrisPaymentInfo() {
+  const { boot } = useApp();
+  const qrisUrl = boot?.branding.qrisUrl;
+  if (!qrisUrl) return null;
+  const name = boot?.branding.qrisAccountName ?? "";
+  return (
+    <div className="mt-4 rounded-3xl bg-[var(--surface)] p-4 text-center ring-1 ring-[var(--border)]">
+      <p className="text-sm font-extrabold text-[var(--text)]">Bayar dengan QRIS resmi adakamar.id</p>
+      <img
+        src={qrisUrl}
+        alt="Kode QRIS resmi adakamar.id"
+        className="mx-auto mt-3 w-full max-w-56 rounded-2xl ring-1 ring-[var(--border)]"
+      />
+      {name && <p className="mt-2 text-sm font-bold text-[var(--text)]">a.n. {name}</p>}
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        Pindai kode di atas dengan aplikasi pembayaran Anda, lalu unggah buktinya — pembayaran
+        diverifikasi Superadmin.
+      </p>
+    </div>
+  );
+}
+
 export function BuyPromoScreen({
   targetType,
   targetId,
@@ -1100,6 +1218,8 @@ export function BuyPromoScreen({
         terverifikasi. Pembelian juga bisa dilakukan lewat WhatsApp: admin yang mengaktifkan untuk Anda.
       </p>
       )}
+
+      {targetType !== "jasa" && <QrisPaymentInfo />}
 
       {targetType === "jasa" ? null : result ? (
         <div className="mt-4 rounded-3xl bg-[#e5f7ec] p-4">
@@ -1278,6 +1398,7 @@ export function BuySlotScreen() {
         transfer/QRIS ke rekening resmi adakamar.id, lalu diverifikasi Superadmin — slot aktif setelah
         terverifikasi dan terpakai otomatis pada posting barang berikutnya.
       </p>
+      <QrisPaymentInfo />
       {posting && (
         <p className="mt-3 rounded-2xl bg-[var(--surface-2)] p-3 text-xs leading-relaxed text-[var(--dim)]">
           Kuota Anda saat ini: {posting.usedCount} dari {posting.freeLimit} posting gratis terpakai ·{" "}

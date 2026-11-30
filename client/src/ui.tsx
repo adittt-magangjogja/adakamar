@@ -243,7 +243,7 @@ export function PhotoUploader({
 // ------------------------------------------------------------ kartu katalog
 
 export function KosCard({ card }: { card: PropertyCard }) {
-  const { go, favoriteKeys, token } = useApp();
+  const { go, favoriteKeys, token, me } = useApp();
   const favMut = useMutation({
     mutationFn: async () =>
       token
@@ -251,7 +251,6 @@ export function KosCard({ card }: { card: PropertyCard }) {
         : { favorited: false },
   });
   const isFav = favoriteKeys.has(`kos:${card.id}`);
-
   return (
     <article className="overflow-hidden rounded-2xl bg-[var(--surface)] shadow-sm ring-1 ring-[var(--border)]">
       <button
@@ -316,8 +315,9 @@ export function KosCard({ card }: { card: PropertyCard }) {
           onClick={() => go({ name: "property", id: card.id })}
           className="flex min-h-9 flex-1 items-center justify-center rounded-lg bg-[var(--surface-2)] text-xs font-bold text-[var(--text)]"
         >
-          Detail
+          Lihat Detail
         </button>
+        {me == null && <span className="hidden" />}
       </div>
     </article>
   );

@@ -184,6 +184,33 @@ export const propertyFacilities = sqliteTable("property_facilities", {
   facility: text("facility").notNull(),
 });
 
+// Tempat terdekat dari kos — DIISI MANUAL oleh pemilik/admin saat
+// posting/ubah listing (keputusan Danny 2026-11-30, menggantikan peta di
+// halaman detail). Jarak disimpan dalam meter; tampilan mengubahnya ke
+// m/km. Listing lama tanpa baris di tabel ini tidak menampilkan bagian
+// "Tempat Terdekat" sama sekali.
+export const propertyNearbyPlaces = sqliteTable("property_nearby_places", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  propertyId: integer("property_id")
+    .notNull()
+    .references(() => properties.id),
+  category: text("category", {
+    enum: [
+      "makan",
+      "minimarket",
+      "ibadah",
+      "kampus",
+      "rumah_sakit",
+      "belanja",
+      "transportasi",
+      "lainnya",
+    ],
+  }).notNull(),
+  name: text("name").notNull(),
+  distanceMeters: integer("distance_meters").notNull().default(0),
+  sortOrder: integer("sort_order").notNull().default(0),
+});
+
 export const propertyPhotos = sqliteTable("property_photos", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   propertyId: integer("property_id")
@@ -526,6 +553,33 @@ export const coupons = sqliteTable("coupons", {  id: integer("id").primaryKey({ 
   active: integer("active", { mode: "boolean" }).notNull().default(true),
   createdAt: ts("created_at"),
 });
+
+// Pencatatan pemakaian voucher (migrasi 0014): satu voucher hanya bisa
+// dipakai satu kali per pengguna — unique(coupon_id, user_id). Baris
+// dibuat saat transaksi pembelian dibuat, dan dihapus bila pembayaran
+// ditolak Superadmin sehingga voucher bisa dipakai lagi.
+export const couponRedemptions = sqliteTable(
+  "coupon_redemptions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    couponId: integer("coupon_id")
+      .notNull()
+      .references(() => coupons.id),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    transactionId: integer("transaction_id").references(
+      () => paymentTransactions.id,
+    ),
+    usedAt: ts("used_at"),
+  },
+  (t) => [
+    uniqueIndex("coupon_redemptions_coupon_id_user_id_unique").on(
+      t.couponId,
+      t.userId,
+    ),
+  ],
+);
 
 // ---------------------------------------------------------------- moderasi
 
