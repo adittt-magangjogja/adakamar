@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
-import { Circle } from "lucide-react";
+import { Circle, Navigation } from "lucide-react";
 import {
 CONDITION_LABEL,
 FASILITAS_ICONS,
@@ -188,14 +188,48 @@ export function PropertyDetailScreen({ id }: { id: number }) {
             {[p.districtName, p.cityName].filter(Boolean).join(", ")}
             {p.latitude != null && p.longitude != null ? ` · Koordinat: ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}` : ""}
           </p>
-          {p.latitude != null && p.longitude != null && (
+          {p.latitude != null && p.longitude != null ? (
             <div className="mt-2">
               <OsmMap lat={p.latitude} lng={p.longitude} label={`Lokasi ${p.title}`} />
               <p className="mt-1 text-[11px] text-[var(--dim)]">
                 Peta © kontributor OpenStreetMap — titik adalah koordinat yang dipasang pemilik kos.
               </p>
+              <div className="mt-3 flex items-center gap-3">
+                <a
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${p.latitude},${p.longitude}`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Buka petunjuk arah ke ${p.title} di Google Maps`}
+                  className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-bold text-[var(--accent-ink)]"
+                >
+                  <Navigation aria-hidden size={18} />
+                  Petunjuk arah (Google Maps)
+                </a>
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.latitude},${p.longitude}`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0 text-xs font-bold text-[var(--accent)] underline underline-offset-2"
+                >
+                  Buka di Google Maps
+                </a>
+              </div>
             </div>
-          )}
+          ) : p.address ? (
+            <div className="mt-3">
+              <a
+                href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent([p.address, p.districtName, p.cityName].filter(Boolean).join(", "))}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Buka petunjuk arah ke ${p.title} di Google Maps`}
+                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-sm font-bold text-[var(--accent-ink)]"
+              >
+                <Navigation aria-hidden size={18} />
+                Petunjuk arah (Google Maps)
+              </a>
+              <p className="mt-1 text-[11px] text-[var(--dim)]">Lokasi berdasarkan alamat, bisa kurang tepat.</p>
+            </div>
+          ) : null}
         </section>
 
         <section className="rounded-2xl bg-[var(--surface)] p-4 ring-1 ring-[var(--border)]">
